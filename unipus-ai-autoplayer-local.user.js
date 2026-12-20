@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         U校园AI自动刷时长工具
 // @namespace    https://github.com/uxudjs/UnipusAIAutoPlayer
-// @version      5.2.20.3
+// @version      5.2.20.4
 // @description  新视野大学英语自动识别目录、自动翻页、分配课时,高效刷课工具
 // @author       uxudjs
 // @match        https://ucontent.unipus.cn/*
@@ -13,7 +13,8 @@
 // @homepageURL  https://github.com/uxudjs/UnipusAIAutoPlayer
 // @supportURL   https://github.com/uxudjs/UnipusAIAutoPlayer/issues
 // @license      https://github.com/uxudjs/UnipusAIAutoPlayer/blob/main/LICENSE
-// @updateURL    none
+// @updateURL    https://cdn.jsdelivr.net/gh/czwz666/unipus-study-helper@main/unipus-ai-autoplayer-local.user.js
+// @downloadURL  https://cdn.jsdelivr.net/gh/czwz666/unipus-study-helper@main/unipus-ai-autoplayer-local.user.js
 // ==/UserScript==
 
 (function () {

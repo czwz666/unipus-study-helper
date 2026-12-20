@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         U校园 DeepSeek 自动答题
 // @namespace    codex.unipus.deepseek-answer
-// @version      1.2.17
+// @version      1.2.18
 // @description  用 DeepSeek 回答文字练习与讨论题，支持逐页自动提交。
 // @match        https://ucontent.unipus.cn/*
 // @match        https://ipub.unipus.cn/*
@@ -12,7 +12,8 @@
 // @grant        CAT_userConfig
 // @connect      api.deepseek.com
 // @run-at       document-idle
-// @updateURL    none
+// @updateURL    https://cdn.jsdelivr.net/gh/czwz666/unipus-study-helper@main/unipus-deepseek-answer.user.js
+// @downloadURL  https://cdn.jsdelivr.net/gh/czwz666/unipus-study-helper@main/unipus-deepseek-answer.user.js
 // ==/UserScript==
 
 /* ==UserConfig==

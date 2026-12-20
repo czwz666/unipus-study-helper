@@ -6,11 +6,12 @@
 
 | 文件 | 版本 | 说明 |
 | --- | --- | --- |
-| `unipus-ai-autoplayer-local.user.js` | `v5.2.20.3` | 主脚本：学习小助手悬浮面板、实时听课/答题双进度看板、最小化快捷胶囊、课程小节顺序学习与视频倍速/完播等待 |
-| `unipus-deepseek-answer.user.js` | `v1.2.17` | 可选配套脚本：自动挂载到主面板「本页 AI 快捷操作」卡片中，支持调用 DeepSeek API 辅助完成文字练习、讨论题和视频弹题，并在左下角显示实时状态提示 |
+| `unipus-ai-autoplayer-local.user.js` | `v5.2.20.4` | 主脚本：学习小助手悬浮面板、实时听课/答题双进度看板、最小化快捷胶囊、课程小节顺序学习与视频倍速/完播等待 |
+| `unipus-deepseek-answer.user.js` | `v1.2.18` | 可选配套脚本：自动挂载到主面板「本页 AI 快捷操作」卡片中，支持调用 DeepSeek API 辅助完成文字练习、讨论题和视频弹题，并在左下角显示实时状态提示 |
 
 ## 本次更新
 
+- 为两个脚本配置 `@updateURL` 与 `@downloadURL`（使用 jsDelivr CDN），支持在脚本猫 / Tampermonkey 中自动检测并更新后续版本。
 - 移除界面里的「学习方式」下拉框，点击「开始」时优先从当前高亮小节继续，否则从第一节顺序开始。
 - 修复 `AI 答题并提交` 等渐变主按钮在鼠标悬浮时被普通按钮规则覆盖成白底白字的问题。
 - 清理未使用的冗余变量、旧函数和 CSS 自定义属性，保留全部原有功能。
@@ -26,12 +27,16 @@
 ## 安装与使用
 
 1. 在浏览器中安装 **[脚本猫（ScriptCat）](https://scriptcat.org/)**（推荐，支持可视化配置界面）或 **Tampermonkey** 扩展。
-2. 点击下面的一键安装链接（或在仓库中点开对应 `.user.js` 后点右上角 **Raw**），脚本管理器会自动弹出安装页面，点击安装并启用即可：
-   - **主脚本（U校园学习小助手）**：[点击安装 `unipus-ai-autoplayer-local.user.js`](https://raw.githubusercontent.com/czwz666/unipus-study-helper/main/unipus-ai-autoplayer-local.user.js)
-   - **配套脚本（DeepSeek 自动答题）**：[点击安装 `unipus-deepseek-answer.user.js`](https://raw.githubusercontent.com/czwz666/unipus-study-helper/main/unipus-deepseek-answer.user.js)
+2. 点击下面的一键安装链接，脚本管理器会自动弹出安装页面，点击安装并启用即可：
+   - **jsDelivr 直连（国内推荐，支持自动检查更新）**：
+     - 主脚本（U校园学习小助手）：[点击安装 `unipus-ai-autoplayer-local.user.js`](https://cdn.jsdelivr.net/gh/czwz666/unipus-study-helper@main/unipus-ai-autoplayer-local.user.js)
+     - 配套脚本（DeepSeek 自动答题）：[点击安装 `unipus-deepseek-answer.user.js`](https://cdn.jsdelivr.net/gh/czwz666/unipus-study-helper@main/unipus-deepseek-answer.user.js)
+   - **备用链接（GitHub Raw，或在仓库中点开对应 `.user.js` 后点右上角 Raw）**：
+     - 主脚本：`unipus-ai-autoplayer-local.user.js` — https://raw.githubusercontent.com/czwz666/unipus-study-helper/main/unipus-ai-autoplayer-local.user.js
+     - 配套脚本：`unipus-deepseek-answer.user.js` — https://raw.githubusercontent.com/czwz666/unipus-study-helper/main/unipus-deepseek-answer.user.js
 3. （可选）如需使用 DeepSeek 辅助答题功能，打开浏览器右上角的脚本猫图标 → 找到「U校园 DeepSeek 自动答题」→ 打开「脚本配置」，填入你自己的 DeepSeek API Key（密钥仅保存在你本地浏览器的脚本存储中）。
 4. 打开或刷新 U 校园课程页面（`ucontent.unipus.cn` / `ipub.unipus.cn`），右下角即会出现学习小助手面板。
-5. 已安装旧版的用户可重新打开上面两个安装链接，覆盖更新后刷新课程页。
+5. **关于自动更新**：已安装旧版（无自动更新配置）的用户本次手动点一次上方链接覆盖更新（原地升级，保留原有 DeepSeek API Key）；装完本版后，后续版本更新可由脚本猫 / Tampermonkey 自动检测（也可在扩展管理页手动点击「检查更新」）。
 
 ## 致谢与说明
 
