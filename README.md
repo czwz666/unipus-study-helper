@@ -6,8 +6,14 @@
 
 | 文件 | 版本 | 说明 |
 | --- | --- | --- |
-| `unipus-ai-autoplayer-local.user.js` | `v5.2.20.0` | 主脚本：学习小助手悬浮面板、实时听课/答题双进度看板、最小化快捷胶囊、课程小节顺序学习与视频倍速/完播等待 |
-| `unipus-deepseek-answer.user.js` | `v1.2.9` | 可选配套脚本：自动挂载到主面板「本页 AI 快捷操作」卡片中，支持调用 DeepSeek API 辅助完成文字练习与讨论题，并在左下角显示实时状态提示 |
+| `unipus-ai-autoplayer-local.user.js` | `v5.2.20.2` | 主脚本：学习小助手悬浮面板、实时听课/答题双进度看板、最小化快捷胶囊、课程小节顺序学习与视频倍速/完播等待 |
+| `unipus-deepseek-answer.user.js` | `v1.2.12` | 可选配套脚本：自动挂载到主面板「本页 AI 快捷操作」卡片中，支持调用 DeepSeek API 辅助完成文字练习、讨论题和视频弹题，并在左下角显示实时状态提示 |
+
+## 本次更新
+
+- 视频在播放中弹题时，配套脚本会先作答，再等待课件续播。若你先手动选了答案，脚本会保留你的选择。
+- 已处理视频弹题的课件会在播放结束后检查提交状态。等待提交时切换任务，脚本会停止原提交。
+- 支持识别 U 校园的首次作答提交确认框。收到平台确认后才继续下一项。
 
 ## 主要特性
 
@@ -24,6 +30,7 @@
    - **配套脚本（DeepSeek 自动答题）**：[点击安装 `unipus-deepseek-answer.user.js`](https://raw.githubusercontent.com/czwz666/unipus-study-helper/main/unipus-deepseek-answer.user.js)
 3. （可选）如需使用 DeepSeek 辅助答题功能，打开浏览器右上角的脚本猫图标 → 找到「U校园 DeepSeek 自动答题」→ 打开「脚本配置」，填入你自己的 DeepSeek API Key（密钥仅保存在你本地浏览器的脚本存储中）。
 4. 打开或刷新 U 校园课程页面（`ucontent.unipus.cn` / `ipub.unipus.cn`），右下角即会出现学习小助手面板。
+5. 已安装旧版的用户可重新打开上面两个安装链接，覆盖更新后刷新课程页。
 
 ## 致谢与说明
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         U校园 DeepSeek 自动答题
 // @namespace    codex.unipus.deepseek-answer
-// @version      1.2.9
+// @version      1.2.12
 // @description  用 DeepSeek 回答文字练习与讨论题，支持逐页自动提交。
 // @match        https://ucontent.unipus.cn/*
 // @match        https://ipub.unipus.cn/*
@@ -52,6 +52,7 @@ project:
   const discussionSelector = '.abs-discussion,.discussion-view,.discussion-course-page-sdk,[data-ipublish-question-group-type=discussion_group]';
   const discussionComments = '.ds-discussion-recordList,[class*=comment-list],[class*=commentList],[class*=comment-item],[class*=commentItem]';
   const courseSelector = '#main-content,.main-content,main';
+  const videoPopupSelector = '.question-video-player .popupBox .questionReplyBox';
   const buttonSelector = 'button,[role=button],input[type=submit],input[type=button],.course-page-buttons a.btn,.question-common-course-page > a.btn';
   const receiptSelector = '[role=status],[role=alert],[role=dialog],.ant-modal,.ant-message,.ant-notification,.ant-alert,.course-page-tip-time,[class*=submit-time]';
   const courseRateNotice = /(?:答题|提交|作答|操作|请求)\s*(?:过于|太|过)?\s*频繁|(?:答题|提交|作答|操作)频率过高/;
@@ -255,6 +256,10 @@ project:
 
   function getCourseRoot() {
     return document.querySelector(courseSelector) ?? document.body;
+  }
+
+  function currentVideoPopup() {
+    return [...getCourseRoot().querySelectorAll(videoPopupSelector)].find(visible);
   }
 
   function readMaterial() {
@@ -556,7 +561,7 @@ project:
     }
   }
 
-  async function submitPage(url, discussion, written, automatic) {
+  async function submitPage(url, discussion, written, automatic, verifyTask = () => {}) {
     if (pendingSubmissions.has(url)) throw new Error('本页已有一次提交尚未确认，请先核对平台记录。');
     await waitForSubmissionTurn(url, automatic);
     const text = discussion ? tidy(written) : '';
@@ -565,6 +570,7 @@ project:
     const deadline = Date.now() + 12000;
     let button;
     while (Date.now() < deadline && url === location.href && (!automatic || running)) {
+      verifyTask();
       button = discussion ? findAction(discussion.root, pattern) ?? findAction(getCourseRoot(), pattern) :
         findExerciseSubmit(getCourseRoot(), pattern);
       if (button && active(button)) break;
@@ -578,9 +584,11 @@ project:
     }
 
     await waitForSubmissionTurn(url, automatic);
+    verifyTask();
     if (!button.isConnected || !visible(button) || !active(button)) throw new Error('提交入口已改变，请检查当前页。');
     await GM_setValue('limits.lastCourseSubmit', Date.now());
     await waitUntilActive(url, automatic);
+    verifyTask();
     if (!button.isConnected || !visible(button) || !active(button)) throw new Error('提交入口已改变，请检查当前页。');
     pendingSubmissions.add(url);
     button.click();
@@ -602,13 +610,19 @@ project:
         pendingSubmissions.delete(url);
         throw new Error('平台提示提交或发布失败。');
       }
-      const dialog = [...document.querySelectorAll('[role=dialog],.ant-modal')].find(visible);
-      if (!confirmed && dialog) {
-        const firstAttempt = !discussion && /仅记录第一次作答的得分.*确定提交/.test(visibleText(dialog));
-        const confirm = findAction(dialog, discussion ? /^确认发布$/ : firstAttempt ? /^(确认提交|确定)$/ : /^确认提交$/);
-        if (confirm && active(confirm)) {
+      if (!confirmed) {
+        const buttons = new Set([...document.querySelectorAll('[role=dialog],.ant-modal,.system-info-cloud-modal')]
+          .filter(visible).map((dialog) => {
+            const firstAttempt = !discussion && /仅记录第一次作答的得分.*确定提交/.test(visibleText(dialog));
+            const courseConfirm = firstAttempt && dialog.querySelector('button.system-info-cloud-ok-button');
+            if (courseConfirm && visible(courseConfirm) && active(courseConfirm) &&
+                tidy(courseConfirm.innerText).replace(/\s/g, '') === '确定') return courseConfirm;
+            return findAction(dialog, discussion ? /^确认发布$/ : firstAttempt ? /^(确认提交|确定)$/ : /^确认提交$/);
+          }).filter((button) => button && active(button)));
+        if (buttons.size === 1) {
+          verifyTask();
           confirmed = true;
-          confirm.click();
+          buttons.values().next().value.click();
         }
       }
       await delay(250);
@@ -1061,8 +1075,57 @@ project:
     }
   }
 
+  async function answerVideoPopup(popup, automatic) {
+    const url = location.href;
+    const questionRoot = popup.querySelector('.question-common-abs-choice');
+    const hasSelection = () => questionRoot && getChoices(questionRoot).some(selected);
+    const alreadyAnswered = () => ({ state: 'skip', message: report('已保留你选择的视频弹题答案。') });
+    if (hasSelection()) return alreadyAnswered();
+    const question = questionRoot && readQuestion(questionRoot);
+    const apiKey = String(GM_getValue('deepseek.apiKey', '')).trim();
+    if (busy) return { state: 'blocked', message: report('已有答题请求在运行。') };
+    if (!apiKey) return { state: 'blocked', message: report('请先填写 DeepSeek API Key。') };
+    if (!question || question.data.type !== 'single') {
+      return { state: 'blocked', message: report('未能识别视频弹题的可选答案，请检查课件。') };
+    }
+    const model = GM_getValue('deepseek.model', 'deepseek-flash') === 'deepseek-v4-pro' ? 'deepseek-v4-pro' : 'deepseek-flash';
+    busy = answerButton.disabled = submitButton.disabled = true;
+    try {
+      report('DeepSeek 正在回答视频弹题…');
+      const answers = await requestAnswers(apiKey, [{ id: 1, ...question.data }], model, readMaterial());
+      await waitUntilActive(url, automatic);
+      if (currentVideoPopup() !== popup) {
+        return { state: 'skip', message: report('原视频弹题已关闭，已取消对该题的作答。') };
+      }
+      if (hasSelection()) return alreadyAnswered();
+      const current = readQuestion(questionRoot);
+      const value = answers[0]?.values?.[0];
+      if (!current || JSON.stringify(current.data) !== JSON.stringify(question.data) ||
+          answers.length !== 1 || answers[0]?.id !== 1 || answers[0]?.values?.length !== 1 ||
+          !Number.isInteger(value) || !current.choices[value - 1]) {
+        throw new Error('视频弹题已变化，或没有取得有效答案。');
+      }
+      const choice = current.choices[value - 1];
+      const target = choice.element.querySelector('.caption');
+      if (!target || !visible(target) || !active(target)) throw new Error('找不到视频弹题的可点击选项。');
+      target.click();
+      for (let i = 0; i < 24; i++) {
+        await waitUntilActive(url, automatic);
+        if (selected(choice)) return { state: 'done', message: report('已选中视频弹题答案，等待课件继续播放。') };
+        await delay(50);
+      }
+      throw new Error('点选后未看到选中状态，请检查视频弹题。');
+    } catch (error) {
+      return { state: 'blocked', message: report(error.message, url) };
+    } finally {
+      busy = answerButton.disabled = submitButton.disabled = false;
+    }
+  }
+
   async function answerPage(submit, automatic = false) {
     if (busy) return { state: 'blocked', message: '已有答题请求在运行。' };
+    const popup = currentVideoPopup();
+    if (popup) return answerVideoPopup(popup, automatic);
     const deck = [...getCourseRoot().querySelectorAll(vocabularySelector)].find(visible);
     if (deck) return playVocabulary(deck, automatic);
     if (isSelfAssessment(getCourseRoot())) {
@@ -1250,6 +1313,35 @@ project:
     const runId = event.detail;
     activePage = runId;
     let result;
+    if (runId.startsWith('video-question:') || runId.startsWith('video-submit:')) {
+      try {
+        if (runId.startsWith('video-question:')) {
+          const popup = currentVideoPopup();
+          result = popup ? await answerVideoPopup(popup, true) : { state: 'skip' };
+        } else {
+          const root = getCourseRoot();
+          const video = [...root.querySelectorAll('.question-video-player video')]
+            .find((element) => element.ended && visible(element.closest('.question-video-player')));
+          const activeTask = document.querySelector('.pc-header-task-activity');
+          const verifyTask = () => {
+            const player = video?.closest('.question-video-player');
+            if (!video?.isConnected || !video.ended || getCourseRoot() !== root || !player || !visible(player) ||
+                document.querySelector('.pc-header-task-activity') !== activeTask || currentVideoPopup()) {
+              throw new Error('视频任务状态已变化，请核对当前课件。');
+            }
+          };
+          verifyTask();
+          await submitPage(location.href, null, '', true, verifyTask);
+          result = { state: 'done', message: report('视频弹题已完成，平台已确认提交。') };
+        }
+      } catch (error) {
+        result = { state: 'blocked', message: report(error.message) };
+      } finally {
+        activePage = '';
+      }
+      document.dispatchEvent(new CustomEvent('unipus:study-result', { detail: JSON.stringify({ runId, ...result }) }));
+      return;
+    }
     const visited = new Set();
     while (running) {
       await delay(650);

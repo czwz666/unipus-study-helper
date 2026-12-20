@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         U校园AI自动刷时长工具
 // @namespace    https://github.com/uxudjs/UnipusAIAutoPlayer
-// @version      5.2.20.0
+// @version      5.2.20.2
 // @description  新视野大学英语自动识别目录、自动翻页、分配课时,高效刷课工具
 // @author       uxudjs
 // @match        https://ucontent.unipus.cn/*
@@ -19,7 +19,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "5.2.20.0";
+  const SCRIPT_VERSION = "5.2.20.2";
   const DEFAULT_TOTAL_MINUTES = 60;
   const IS_IFRAME = window.self !== window.top;
   const IS_IPUB = location.hostname.includes("ipub.unipus.cn");
@@ -746,7 +746,7 @@
     return { video: null, loading };
   }
 
-  async function waitForCourseVideo() {
+  async function waitForCourseVideo(answerVideoQuestion) {
     const stillRunning = () => isRunning && !shouldRestart;
     const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     await delay(750);
@@ -765,7 +765,8 @@
     }
 
     const { video } = media;
-    if (video.ended) return true;
+    const player = video.closest(".question-video-player");
+    const visibleQuestion = () => [...(player?.querySelectorAll(".popupBox .questionReplyBox") ?? [])].find(visiblePlayer);
     let playbackError;
     const startPlayback = () => {
       if (!videoPlaybackEnabled || !video.paused || video.ended) return;
@@ -780,13 +781,11 @@
     let changedAt = Date.now();
     let pausedByRunner = false;
     addLog("等待当前视频播放结束");
-    if (!isPaused) startPlayback();
+    if (!isPaused && !visibleQuestion()) startPlayback();
 
     while (stillRunning()) {
-      if (originalUrl !== location.href || !video.isConnected) throw new Error("视频还没播完，课件已切换或播放器已关闭。");
-      if (video.ended) {
-        addLog("视频已播放完毕");
-        return true;
+      if (originalUrl !== location.href || !video.isConnected || !visiblePlayer(player ?? video.closest(".video-js") ?? video)) {
+        throw new Error("视频所在课件已切换或播放器已关闭。");
       }
       if (video.error) throw new Error("课件视频加载失败，已停在本页。");
       if (isPaused) {
@@ -798,10 +797,36 @@
         if (!stillRunning()) return false;
         if (pausedByRunner) {
           playbackError = undefined;
-          startPlayback();
+          if (!visibleQuestion()) startPlayback();
           pausedByRunner = false;
         }
         changedAt = Date.now();
+      }
+      const question = visibleQuestion();
+      if (question) {
+        addLog(answerVideoQuestion ? "正在处理视频弹题" : "请先完成视频里弹出的题目");
+        if (answerVideoQuestion) {
+          if (question.ownerDocument !== document) throw new Error("请在课件框架内完成视频弹题。");
+          const prompt = question.querySelector(".ques-title")?.textContent;
+          await answerVideoQuestion();
+          for (let i = 0; i < 40 && stillRunning() && visibleQuestion() === question &&
+            question.querySelector(".ques-title")?.textContent === prompt; i++) {
+            await waitWhilePaused();
+            if (!stillRunning()) return false;
+            await delay(250);
+          }
+          if (stillRunning() && visibleQuestion() === question && question.querySelector(".ques-title")?.textContent === prompt) {
+            throw new Error("弹题作答后仍未关闭，请核对课件反馈。");
+          }
+          if (stillRunning() && !isPaused && !visibleQuestion() && video.paused && !video.ended) startPlayback();
+        }
+        changedAt = Date.now();
+        await delay(250);
+        continue;
+      }
+      if (video.ended) {
+        addLog("视频已播放完毕");
+        return true;
       }
       if (video.currentTime !== previousTime) {
         previousTime = video.currentTime;
@@ -2784,13 +2809,8 @@
         if (isRunning && !shouldRestart) throw new Error(`未能确认已打开「${title}」`);
       }
 
-      async function studyPage(seconds, taskName) {
-        updateTaskTitle();
-        updateProgressUI();
-        const videoCompleted = await waitForCourseVideo();
-        if (!isRunning || shouldRestart) return;
-        if (withDeepSeek) {
-          const runId = String(performance.now());
+      async function requestStudy(kind = "") {
+          const runId = kind + performance.now();
           const result = await new Promise((resolve) => {
             const finish = (value) => {
               clearInterval(timeout);
@@ -2817,8 +2837,26 @@
             document.dispatchEvent(new CustomEvent("unipus:study-page", { detail: runId }));
           });
           updateProgressUI();
+          if (result.state !== "stopped" && result.state !== "done" && result.state !== "skip") {
+            throw new Error(result.message || "未能验证本页状态");
+          }
+          return result;
+      }
+
+      async function studyPage(seconds, taskName) {
+        updateTaskTitle();
+        updateProgressUI();
+        let answeredVideo = false;
+        const videoCompleted = await waitForCourseVideo(withDeepSeek ? async () => {
+          const result = await requestStudy("video-question:");
+          answeredVideo ||= result.state === "done";
+        } : undefined);
+        if (!isRunning || shouldRestart) return;
+        if (withDeepSeek) {
+          await waitWhilePaused();
+          if (!isRunning || shouldRestart) return;
+          const result = await requestStudy(videoCompleted && answeredVideo ? "video-submit:" : "");
           if (result.state === "stopped") return;
-          if (result.state !== "done" && result.state !== "skip") throw new Error(result.message || "未能验证本页状态");
           clickIKnow();
           if (result.state === "done" || result.advanceNow || videoCompleted) return;
         }
