@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         U校园 DeepSeek 自动答题
 // @namespace    codex.unipus.deepseek-answer
-// @version      1.2.12
+// @version      1.2.17
 // @description  用 DeepSeek 回答文字练习与讨论题，支持逐页自动提交。
 // @match        https://ucontent.unipus.cn/*
 // @match        https://ipub.unipus.cn/*
@@ -47,6 +47,8 @@ project:
   const bankedSelector = '.question-material-banked-cloze-scoop';
   const scoopSelector = '.scoop-select-wrapper';
   const projectSelector = '.question-multi-file-upload';
+  const schoolProject = /\b(?:your|our|my) university\b|本校|你的大学|所在学校/i;
+  const presentationProject = /\b(?:give|deliver|prepare)\s+(?:an?\s+)?(?:oral\s+)?presentation\b/i;
   const projectAttachmentSelector = '.ant-upload-list-item,.unipus-upload-list-item,[data-upload-status],.media-list .media-wrap';
   const scoopTriggerSelector = '.ant-dropdown-trigger.user-answer';
   const discussionSelector = '.abs-discussion,.discussion-view,.discussion-course-page-sdk,[data-ipublish-question-group-type=discussion_group]';
@@ -185,7 +187,7 @@ project:
     const fieldGroup = banked || /fill_blanks|short_answer|translation|writing/.test(kind);
     const choices = fieldGroup ? [] : getChoices(root);
     if (choices.length >= 2) {
-      const multiple = /multiple_choice|multi_choice/.test(kind) || choices.some(({ element }) =>
+      const multiple = /multiple_choice|multi_choice/.test(kind) || root.matches('.multipleChoice') || choices.some(({ element }) =>
         element.matches('input[type=checkbox],[role=checkbox],[class*=checkbox-item]'));
       if (choices.some(selected)) return null;
       return { root, choices, data: { type: multiple ? 'multiple' : 'single', prompt, options: choices.map(({ text }) => text) } };
@@ -209,11 +211,13 @@ project:
     const question = root.closest('.question-abs-question');
     if (!field || !question || readField(field)) return null;
     const directions = [...question.querySelectorAll('.layout-direction-container')].map(visibleText).filter(Boolean).join('\n');
+    const presentation = presentationProject.test(directions + '\n' + readMaterial());
     const counter = field.parentElement?.getAttribute('data-count')?.match(/\/\s*(\d+)\s*$/);
     const maxLength = field.maxLength > 0 ? field.maxLength : Number(counter?.[1] ?? 0);
     if (!directions) return null;
-    const prompt = [directions, 'Draft the written response requested in the assignment material.',
-      'Use brief bracketed placeholders for unknown personal details and school facts. Do not invent names, dates, mottos, or achievements.',
+    const prompt = [directions, presentation
+      ? 'Draft a presentation script answering the assignment brief. Use well-established facts and do not claim that group work occurred.'
+      : 'Draft the written response requested in the assignment material. Use brief bracketed placeholders for unknown personal details and school facts. Do not invent names, dates, mottos, or achievements.',
       maxLength ? `Use at most ${maxLength} characters including spaces. Aim for no more than ${Math.floor(maxLength * 0.9)}.` : '',
     ].filter(Boolean).join('\n');
     return { root, project: true, fields: [field], options: [[]], maxLength, data: {
@@ -228,9 +232,13 @@ project:
     const question = root.closest('.question-abs-question') ?? getCourseRoot();
     const directions = [...question.querySelectorAll('.layout-direction-container')].map(visibleText).filter(Boolean).join('\n');
     const material = readMaterial();
-    if (!/\b(?:writ(?:e|ing|ten)|essay|letter|report|document)\b|写作|撰写|书面|文档/i.test(`${directions}\n${material}`)) return null;
+    const brief = `${directions}\n${material}`;
+    const presentation = presentationProject.test(brief);
+    const uploadDirections = /\bupload\b|上传/i.test(directions);
+    if (!/\b(?:writ(?:e|ing|ten)|essay|letter|report|document)\b|写作|撰写|书面|文档/i.test(brief) &&
+        !(presentation && uploadDirections)) return null;
     const field = [...root.querySelectorAll('textarea')].find((element) => visible(element) && active(element));
-    return { root, directions, material, field, initialText: field?.value.trim() ?? '' };
+    return { root, directions, material, presentation, needsSchool: schoolProject.test(brief), field, initialText: field?.value.trim() ?? '' };
   }
 
   function getQuestions() {
@@ -463,7 +471,7 @@ project:
     return details;
   }
 
-  async function completeUploadProject(project, apiKey, model, url, automatic) {
+  async function completeUploadProject(project, apiKey, model, url, automatic, submit) {
     const root = project.root;
     const activity = location.hash.split('/').at(-1)?.replace(/[^a-z0-9_-]/gi, '').slice(0, 45) || 'assignment';
     const name = `U-Campus-Project-${activity}.pdf`;
@@ -475,7 +483,7 @@ project:
         throw new Error('本题已有其他附件，请核对后处理。');
       }
       if (!draft || placeholder.test(draft)) {
-        const needsSchool = /\b(?:your|our|my) university\b|本校|你的大学|所在学校/i.test(`${project.directions}\n${project.material}`);
+        const { needsSchool } = project;
         let schoolFacts = needsSchool ? String(GM_getValue('project.schoolFacts', '')).trim() : '';
         if (needsSchool && !schoolFacts) {
           const schoolName = String(GM_getValue('project.schoolName', '')).trim().slice(0, 150);
@@ -492,7 +500,9 @@ project:
           response_format: { type: 'text' },
           messages: [
             { role: 'system', content: 'Write the final assignment document in plain text. Follow the educational writing brief. Do not describe the task, the PDF, or the upload. Do not invent a student name, personal experience, or any factual detail. Use the institution facts supplied. If a nonessential detail is unknown, leave it out. For letters, use a neutral closing such as “A fellow student” if the sender is unknown. If the assignment cannot be completed without an essential missing fact, return only INSUFFICIENT_FACTS.' },
-            { role: 'user', content: [project.directions, project.material, schoolFacts && `School facts:\n${schoolFacts.slice(0, 3000)}`].filter(Boolean).join('\n\n') },
+            { role: 'user', content: [project.directions, project.material, schoolFacts && `School facts:\n${schoolFacts.slice(0, 3000)}`,
+              project.presentation && 'Write a presentation script suitable as an uploaded document. Use well-established facts, and do not claim that group work occurred or that you personally know the subject.',
+            ].filter(Boolean).join('\n\n') },
           ],
         });
         draft = response.content.trim();
@@ -507,9 +517,13 @@ project:
     }
     const file = existing ? null : await createProjectPdf(draft, name);
     await waitUntilActive(url, automatic);
+    if (!root.isConnected || (project.field && project.field.value.trim() !== project.initialText)) {
+      throw new Error('页面或原有草稿已变更，未上传附件。');
+    }
     report(existing ? '正在确认已有 PDF 附件…' : '正在上传生成的 PDF…', url);
     signalStudyProgress();
     await uploadProject(project, file, name, url, automatic);
+    if (!submit) return { state: 'done', message: report('PDF 已上传，请核对附件后提交。', url) };
     if (project.initialText && placeholder.test(project.initialText)) {
       if (!project.field?.isConnected || project.field.value.trim() !== project.initialText ||
           !writeField(project.field, 'See the attached PDF for my response.')) {
@@ -527,6 +541,16 @@ project:
       .filter((node) => !tool.contains(node) && !feedback.contains(node)).map(visibleText);
     const timestamps = visibleText(root).match(/提交时间[\s：:]*(?:\d{4}[-/])?\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?/g) ?? [];
     return [...new Set([...receipts, ...timestamps].filter(Boolean))];
+  }
+
+  function hasSubmittedSummary(root) {
+    if (!/^答题小结(?:\s|$)/.test(visibleText(root))) return false;
+    const footers = [...document.querySelectorAll('.question-common-course-page,.course-page-buttons')].filter(visible);
+    const hasReceipt = footers.some((footer) => /提交时间\s*[:：]\s*\d/.test(visibleText(footer)));
+    return hasReceipt && footers.some((footer) => {
+      const controls = [...footer.querySelectorAll('a,button,[role=button]')];
+      return controls.some((button) => visible(button) && active(button) && visibleText(button).replace(/\s/g, '') === '继续学习');
+    });
   }
 
   function publishedText(text) {
@@ -742,7 +766,9 @@ project:
       for (const value of values) {
         const { element, label } = current.choices[value - 1];
         if (!element.isConnected || !active(element)) return false;
-        (element.matches(nativeChoice) && label !== element ? label : element).click();
+        const caption = element.matches('.question-common-abs-choice .option') && element.querySelector('.caption');
+        const target = caption || (element.matches(nativeChoice) && label !== element ? label : element);
+        target.click();
       }
       await delay(80);
       const applied = getChoices(current.root);
@@ -819,7 +845,7 @@ project:
           box-shadow 0.16s ease,
           opacity 0.16s ease;
       }
-      .uai-ds-btn:hover:not(:disabled) {
+      .uai-ds-btn:not(.uai-ds-btn-primary):hover:not(:disabled) {
         background: #EEF2FF;
         border-color: rgba(99, 102, 241, 0.36);
         color: #4338CA;
@@ -1124,6 +1150,10 @@ project:
 
   async function answerPage(submit, automatic = false) {
     if (busy) return { state: 'blocked', message: '已有答题请求在运行。' };
+    if (hasSubmittedSummary(getCourseRoot())) {
+      const message = report('平台已记录本题提交。');
+      return { state: 'skip', message, advanceNow: automatic };
+    }
     const popup = currentVideoPopup();
     if (popup) return answerVideoPopup(popup, automatic);
     const deck = [...getCourseRoot().querySelectorAll(vocabularySelector)].find(visible);
@@ -1147,7 +1177,8 @@ project:
       return { state: 'blocked', message: status.textContent };
     }
     const discussion = readDiscussion();
-    const uploadable = submit && !discussion ? readUploadProject() : null;
+    const project = !discussion ? readUploadProject() : null;
+    const uploadable = project && (submit || project.presentation) ? project : null;
     const questions = discussion ? [] : getQuestions();
     if (discussion && readField(discussion.field)) {
       report('讨论框已有内容，请检查草稿后手动发布。');
@@ -1175,7 +1206,7 @@ project:
     let filled = 0;
     busy = answerButton.disabled = submitButton.disabled = true;
     try {
-      if (uploadable) return await completeUploadProject(uploadable, apiKey, model, url, automatic);
+      if (uploadable) return await completeUploadProject(uploadable, apiKey, model, url, automatic, submit);
       if (discussion) {
         report('DeepSeek 正在撰写讨论回答…');
         const [answer] = await requestAnswers(apiKey,
@@ -1383,11 +1414,16 @@ project:
     const panelMount = document.getElementById('unipus-page-actions-items');
     const isVocabulary = [...getCourseRoot().querySelectorAll(vocabularySelector)].some(visible);
     const hasExercise = isVocabulary || Boolean(document.querySelector(`${groupSelector},${legacySelector},${bankedSelector},${discussionSelector},${scoopSelector},${projectSelector}`));
+    const hasProject = Boolean(getCourseRoot().querySelector(projectSelector));
+    const presentation = hasProject && presentationProject.test(readMaterial());
+    const answerLabel = presentation ? '生成并上传 PDF' : 'AI 答题';
+    if (answerButton.textContent !== answerLabel) answerButton.textContent = answerLabel;
     const mount = panelMount ?? tool;
     if (hasExercise && actionButtons[0].parentElement !== mount) mount.append(...actionButtons);
     answerButton.hidden = submitButton.hidden = isVocabulary || !hasExercise;
     vocabularyButton.hidden = !isVocabulary;
-    researchButton.hidden = isVocabulary || !getCourseRoot().querySelector(projectSelector);
+    researchButton.hidden = isVocabulary || !hasProject ||
+      !schoolProject.test(readMaterial());
     if (panelMount) panelMount.parentElement.hidden = !hasExercise;
     const standalone = hasExercise && !panelMount && !document.getElementById('unipus-ball');
     if (standalone && !tool.isConnected) document.body.append(tool);

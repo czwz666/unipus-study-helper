@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         U校园AI自动刷时长工具
 // @namespace    https://github.com/uxudjs/UnipusAIAutoPlayer
-// @version      5.2.20.2
+// @version      5.2.20.3
 // @description  新视野大学英语自动识别目录、自动翻页、分配课时,高效刷课工具
 // @author       uxudjs
 // @match        https://ucontent.unipus.cn/*
@@ -19,11 +19,9 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "5.2.20.2";
   const DEFAULT_TOTAL_MINUTES = 60;
   const IS_IFRAME = window.self !== window.top;
   const IS_IPUB = location.hostname.includes("ipub.unipus.cn");
-  const IS_UCONTENT = location.hostname.includes("ucontent.unipus.cn");
 
   const VIDEO_PLAYBACK_RATES = [1, 1.25, 1.5, 2, 3, 4];
   const VIDEO_MESSAGE_ORIGINS = [
@@ -708,7 +706,6 @@
 
   let isPaused = false;
   let isRunning = false;
-  let lastTimeValue = 60;
   let lastStartIdx = 0;
   let perStepTime = 0;
   let shouldRestart = false;
@@ -1183,11 +1180,6 @@
     }
   }
 
-  function setControlPanelVisible(panel, visible) {
-    panel.style.display = "block";
-    setPanelMinimized(panel, !visible);
-  }
-
   function enableControlPanelDragging(panel) {
     const controls = "button,a,input,select,textarea,label[for],#unipus-log,[data-panel-control]";
     let drag;
@@ -1261,12 +1253,6 @@
 
       #unipus-panel {
         --uai-ink: #1E293B;
-        --uai-ink-2: #475569;
-        --uai-ink-3: #64748B;
-        --uai-indigo: #4F46E5;
-        --uai-sky: #0EA5E9;
-        --uai-mint: #10B981;
-        --uai-pink: #EC4899;
 
         position: fixed;
         right: 20px;
@@ -1359,6 +1345,8 @@
         border-radius: 10px;
       }
       #unipus-panel #unipus-ball.uai-brand-icon:hover {
+        background: linear-gradient(135deg, #6366F1 0%, #38BDF8 100%);
+        color: #FFFFFF;
         transform: translateY(-1px) scale(1.06);
         box-shadow: 0 8px 18px -4px rgba(99, 102, 241, 0.52);
       }
@@ -1888,6 +1876,8 @@
         border-radius: 11px;
       }
       #unipus-panel #unipus-start-study:hover:not(:disabled) {
+        background: linear-gradient(135deg, #4F46E5 0%, #0EA5E9 100%);
+        color: #FFFFFF;
         transform: translateY(-1.5px) scale(1.01);
         filter: brightness(1.04);
         box-shadow: 0 11px 22px -6px rgba(79, 70, 229, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.32);
@@ -2018,7 +2008,7 @@
         height: 29px;
         font-size: 11.5px;
       }
-      #unipus-panel #unipus-page-actions-items > button:hover:not(:disabled) {
+      #unipus-panel #unipus-page-actions-items > button:not(.uai-ds-btn-primary):hover:not(:disabled) {
         background: #EEF2FF;
         border-color: rgba(99, 102, 241, 0.36);
         color: #4338CA;
@@ -2039,8 +2029,12 @@
         box-shadow: 0 5px 14px -5px rgba(79, 70, 229, 0.42);
       }
       #unipus-panel #unipus-page-actions-items > button.uai-ds-btn-primary:hover:not(:disabled) {
-        filter: brightness(1.05);
+        background: linear-gradient(135deg, #4F46E5 0%, #0EA5E9 100%);
+        border-color: transparent;
         color: #FFFFFF;
+        filter: brightness(1.06);
+        transform: translateY(-1px);
+        box-shadow: 0 8px 18px -5px rgba(79, 70, 229, 0.52);
       }
       #unipus-panel #unipus-page-actions-items > button[hidden] {
         display: none !important;
@@ -2116,10 +2110,6 @@
       }
     `;
     (document.head || document.documentElement).appendChild(style);
-  }
-
-  function createFloatingBall() {
-    createControlPanel();
   }
 
   function createControlPanel() {
@@ -2261,20 +2251,6 @@
 
     // Compact Settings Card (Expanded ONLY)
     const settingsCard = mkDiv("uai-card uai-settings-card");
-    const modeRow = mkDiv("uai-setting-row");
-    const modeLabel = mkEl("label", "uai-caption");
-    modeLabel.htmlFor = "unipus-study-mode";
-    modeLabel.textContent = "学习方式";
-    const mode = mkEl("select", "uai-select");
-    mode.id = "unipus-study-mode";
-    mode.setAttribute("aria-label", "学习方式");
-    for (const [value, label] of [["current", "从当前任务连续做"], ["catalog", "逐页学习、答题并提交"]]) {
-      const option = mkEl("option");
-      option.value = value;
-      option.textContent = label;
-      mode.appendChild(option);
-    }
-    modeRow.append(modeLabel, mode);
 
     const videoRow = mkDiv("uai-setting-row");
     const videoToggleGroup = mkDiv("uai-toggle-group");
@@ -2320,7 +2296,7 @@
       addLog("视频倍速已设置为 " + videoPlaybackRate + "倍");
     });
 
-    settingsCard.append(modeRow, videoRow);
+    settingsCard.append(videoRow);
 
     // Core Controls Dock (ALWAYS visible in BOTH Expanded and Minimized!)
     const btnContainer = mkDiv("uai-core-actions");
@@ -2755,15 +2731,11 @@
       const withDeepSeek = startBtn.dataset.deepseekStudy === "true";
       let fromCurrent = withDeepSeek
         ? startBtn.dataset.deepseekFromCurrent === "true"
-        : mode.value === "current";
+        : true;
       let startIdx = 0;
       if (fromCurrent) {
         const activeIndex = findActiveMenuIndex();
         if (activeIndex < 0) {
-          if (withDeepSeek) {
-            addLog("⚠️ 当前课程目录未识别，请先打开一个小节后再开始。");
-            return;
-          }
           fromCurrent = false;
         } else {
           startIdx = activeIndex;
@@ -2779,11 +2751,9 @@
       shouldRestart = false;
       setVideoPlaybackRate(videoPlaybackEnabled, videoRateSelect.value);
       startBtn.style.display = "none";
-      mode.disabled = true;
       pauseBtn.style.display = "inline-flex";
       stopBtn.style.display = "inline-flex";
 
-      lastTimeValue = DEFAULT_TOTAL_MINUTES;
       lastStartIdx = startIdx;
       let jobs = menuList.slice(lastStartIdx);
       if (!jobs.length) {
@@ -2792,11 +2762,10 @@
         setRunningVisual(false);
         startBtn.style.display = "inline-flex";
         pauseBtn.style.display = "none";
-        mode.disabled = false;
         stopBtn.style.display = "none";
         return;
       }
-      perStepTime = (lastTimeValue * 60) / jobs.length;
+      perStepTime = (DEFAULT_TOTAL_MINUTES * 60) / jobs.length;
       updateProgressUI();
 
       async function waitForSelection(isSelected, title) {
@@ -2997,7 +2966,6 @@
         setPauseBtnVisual(pauseBtn, false);
         startBtn.style.display = "inline-flex";
         pauseBtn.style.display = "none";
-        mode.disabled = false;
         stopBtn.style.display = "none";
         startBtn.textContent = "开始";
         updateProgressUI();
