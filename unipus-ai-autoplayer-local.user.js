@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         U校园AI自动刷时长工具
 // @namespace    https://github.com/uxudjs/UnipusAIAutoPlayer
-// @version      5.2.21.1
+// @version      5.2.21.2
 // @description  U校园学习小助手：识别课程目录与任务、按节奏自动播放与等待、实时进度看板并协同 AI 答题。
 // @author       uxudjs
 // @match        https://ucontent.unipus.cn/*
@@ -2220,6 +2220,68 @@
         line-height: 1.4;
       }
 
+      #unipus-panel #unipus-page-actions-items > button.uai-ds-btn-primary.is-all-done {
+        background: linear-gradient(135deg, #10B981 0%, #059669 100%);
+        color: #FFFFFF;
+        opacity: 0.92;
+      }
+      #unipus-checkall-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin: 0 0 10px;
+        padding: 9px 13px;
+        border-radius: 14px;
+        background: linear-gradient(135deg, rgba(238, 242, 255, 0.95), rgba(240, 249, 255, 0.95));
+        border: 1px solid rgba(99, 102, 241, 0.2);
+        box-shadow: 0 4px 12px -4px rgba(79, 70, 229, 0.12);
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        box-sizing: border-box;
+      }
+      #unipus-checkall-bar .uai-checkall-info {
+        font-size: 13px;
+        font-weight: 600;
+        color: #312E81;
+        font-variant-numeric: tabular-nums;
+      }
+      #unipus-checkall-bar .uai-checkall-trigger {
+        height: 30px;
+        padding: 0 14px;
+        border: none;
+        border-radius: 999px;
+        background: linear-gradient(135deg, #4F46E5 0%, #0EA5E9 100%);
+        color: #FFFFFF;
+        font-family: inherit;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        box-shadow: 0 4px 12px -4px rgba(79, 70, 229, 0.42);
+        transition: transform 0.18s ease, filter 0.16s ease, box-shadow 0.16s ease;
+      }
+      #unipus-checkall-bar .uai-checkall-trigger:hover:not(:disabled) {
+        background: linear-gradient(135deg, #4F46E5 0%, #0EA5E9 100%);
+        color: #FFFFFF;
+        filter: brightness(1.06);
+        transform: translateY(-1px);
+        box-shadow: 0 7px 16px -4px rgba(79, 70, 229, 0.52);
+      }
+      #unipus-checkall-bar .uai-checkall-trigger:active:not(:disabled) {
+        transform: scale(0.96);
+      }
+      #unipus-checkall-bar .uai-checkall-trigger:disabled {
+        cursor: default;
+        box-shadow: none;
+        opacity: 0.78;
+      }
+      #unipus-checkall-bar .uai-checkall-trigger.is-all-done {
+        background: linear-gradient(135deg, #10B981 0%, #059669 100%);
+        color: #FFFFFF;
+        opacity: 0.94;
+      }
+
       @media (prefers-reduced-motion: reduce) {
         #unipus-panel,
         #unipus-panel * {
@@ -2443,6 +2505,12 @@
     actionHead.appendChild(actionTitle);
     const actionItems = mkDiv("uai-actions-items");
     actionItems.id = "unipus-page-actions-items";
+    const checkAllPanelBtn = mkEl("button", "uai-ds-btn-primary");
+    checkAllPanelBtn.type = "button";
+    checkAllPanelBtn.id = "unipus-checkall-btn";
+    checkAllPanelBtn.textContent = "✓ 全部勾选";
+    checkAllPanelBtn.hidden = true;
+    actionItems.append(checkAllPanelBtn);
     actions.append(actionHead, actionItems);
 
     // Live Telemetry Card (Expanded ONLY)
@@ -2517,9 +2585,196 @@
       const st = getComputedStyle(el);
       return st.visibility === "visible" && st.opacity !== "0";
     };
+    const inOwnProgressUI = (el) =>
+      Boolean(el?.closest?.("#unipus-panel,#unipus-checkall-bar,#unipus-ai-tool,#unipus-ai-status"));
+    const isOutcomeCellChecked = (cell) => {
+      const native = cell.querySelector('input[type="checkbox"],input[type="radio"]');
+      if (native) return Boolean(native.checked);
+      const aria = cell.querySelector('[role="checkbox"],[role="radio"]');
+      if (aria) return aria.getAttribute("aria-checked") === "true";
+      if (cell.querySelector(".ant-checkbox,.ant-radio")) {
+        return Boolean(cell.querySelector(".ant-checkbox-checked,.ant-radio-checked"));
+      }
+      if (cell.querySelector('.anticon-border,[aria-label="border"],.anticon-loading,.anticon-spin')) {
+        return false;
+      }
+      if (cell.querySelector(".anticon")) return true;
+      return Boolean(cell.querySelector('[class*="checked"],[class*="selected"],[data-checked="true"]')) ||
+        /(?:^|[-_\s])(checked|selected|active|done)(?:$|[-_\s])/i.test(typeof cell.className === "string" ? cell.className : "");
+    };
+    const scanCheckableOutcomes = () => {
+      const root = document.querySelector("#main-content,.main-content,main,.pc-content-container") || document.body;
+      for (const table of root.querySelectorAll("table")) {
+        if (inOwnProgressUI(table) || !isVisibleEl(table)) continue;
+        const headerRow = table.querySelector("thead tr") || table.querySelector("tr");
+        const headerCells = headerRow ? [...headerRow.querySelectorAll("th,td")] : [];
+        const gotItCol = headerCells.findIndex((c) =>
+          /^(?:Got\s*it|已掌握|掌握|学会了|已学会)$/i.test(safeText(c.textContent)),
+        );
+        if (gotItCol < 0) continue;
+        const dataRows = [...table.querySelectorAll("tbody tr, tr.ant-table-row")].filter(
+          (tr) =>
+            !tr.closest("thead") &&
+            !tr.classList.contains("category-name") &&
+            !tr.classList.contains("ant-table-measure-row") &&
+            isVisibleEl(tr) &&
+            tr.cells &&
+            tr.cells.length > gotItCol,
+        );
+        if (!dataRows.length) continue;
+        const items = dataRows.map((tr) => {
+          const cell = tr.cells[gotItCol];
+          return { kind: "table", cell, checked: isOutcomeCellChecked(cell) };
+        });
+        const checked = items.filter((item) => item.checked).length;
+        const anchor = table.closest(".ant-table-wrapper,.ant-spin-nested-loading") || table;
+        return { kind: "table", items, checked, total: items.length, anchor };
+      }
+
+      const contextText = [
+        ...[...document.querySelectorAll(".ant-breadcrumb,.pc-header-tabs-container,.pc-header-tasks-row,h1,h2,h3")].map(
+          (el) => (inOwnProgressUI(el) ? "" : safeText(el.textContent)),
+        ),
+      ].join(" ");
+      const directionText = [...root.querySelectorAll(".layout-direction-container")].map(
+        (el) => (inOwnProgressUI(el) ? "" : safeText(el.textContent)),
+      ).join(" ");
+      const isChecklistContext =
+        /Review\s*&\s*check|Self[- ]assessment|学习成果|自我评价|自评/i.test(contextText) ||
+        /(?:true for you|apply to you|most like you|(?:选择|勾选).{0,30}(?:符合你|符合自己|符合本人|学习成果))/i.test(directionText);
+      if (!isChecklistContext) return null;
+
+      const cbItems = [];
+      root.querySelectorAll('input[type="checkbox"]:not(:disabled)').forEach((input) => {
+        if (inOwnProgressUI(input)) return;
+        const host = input.closest("label,.ant-checkbox-wrapper") || input;
+        if (!isVisibleEl(host) && !isVisibleEl(input)) return;
+        cbItems.push({ kind: "checkbox", input, checked: Boolean(input.checked) });
+      });
+      root.querySelectorAll('[role="checkbox"]:not([aria-disabled="true"])').forEach((node) => {
+        if (inOwnProgressUI(node) || node.querySelector('input[type="checkbox"]') || !isVisibleEl(node)) return;
+        cbItems.push({ kind: "checkbox", input: node, checked: node.getAttribute("aria-checked") === "true" });
+      });
+      if (!cbItems.length) return null;
+      const firstEl = cbItems[0].input;
+      const anchor = firstEl.closest(".question-abs-question,.layout-reply-container,form,fieldset") || root.firstElementChild;
+      if (!anchor) return null;
+      return {
+        kind: "checkbox",
+        items: cbItems,
+        checked: cbItems.filter((item) => item.checked).length,
+        total: cbItems.length,
+        anchor,
+      };
+    };
+
+    let checkAllInFlight = false;
+    let checkAllBarEl = null;
+    let checkAllBarInfoEl = null;
+    let checkAllBarBtnEl = null;
+
+    const ensureCheckAllBar = () => {
+      if (checkAllBarEl) return checkAllBarEl;
+      const bar = mkDiv();
+      bar.id = "unipus-checkall-bar";
+      const infoEl = mkEl("span", "uai-checkall-info");
+      const btn = mkEl("button", "uai-checkall-trigger");
+      btn.type = "button";
+      btn.addEventListener("click", () => runCheckAllOutcomes());
+      bar.append(infoEl, btn);
+      checkAllBarEl = bar;
+      checkAllBarInfoEl = infoEl;
+      checkAllBarBtnEl = btn;
+      return bar;
+    };
+
+    const syncCheckAllUI = () => {
+      const info = scanCheckableOutcomes();
+      if (!info || info.total <= 0) {
+        if (!checkAllPanelBtn.hidden) checkAllPanelBtn.hidden = true;
+        if (checkAllBarEl?.isConnected) checkAllBarEl.remove();
+        if (![...actionItems.children].some((node) => !node.hidden)) {
+          actions.hidden = true;
+        }
+        return;
+      }
+      const allDone = info.checked >= info.total;
+      const btnLabel = checkAllInFlight
+        ? `勾选中 (${info.checked}/${info.total})…`
+        : allDone
+          ? `✓ 已全部勾选 (${info.checked}/${info.total})`
+          : `✓ 全部勾选 (${info.checked}/${info.total})`;
+      const btnDisabled = checkAllInFlight || allDone;
+
+      if (checkAllPanelBtn.hidden) checkAllPanelBtn.hidden = false;
+      if (actions.hidden) actions.hidden = false;
+      if (checkAllPanelBtn.textContent !== btnLabel) checkAllPanelBtn.textContent = btnLabel;
+      if (checkAllPanelBtn.disabled !== btnDisabled) checkAllPanelBtn.disabled = btnDisabled;
+      checkAllPanelBtn.classList.toggle("is-all-done", allDone && !checkAllInFlight);
+
+      const bar = ensureCheckAllBar();
+      const parent = info.anchor?.parentElement;
+      if (parent && (bar.parentElement !== parent || bar.nextElementSibling !== info.anchor)) {
+        parent.insertBefore(bar, info.anchor);
+      }
+      const infoText = `📋 学习成果自评 · 已勾选 ${info.checked} / ${info.total} 项`;
+      if (checkAllBarInfoEl.textContent !== infoText) checkAllBarInfoEl.textContent = infoText;
+      if (checkAllBarBtnEl.textContent !== btnLabel) checkAllBarBtnEl.textContent = btnLabel;
+      if (checkAllBarBtnEl.disabled !== btnDisabled) checkAllBarBtnEl.disabled = btnDisabled;
+      checkAllBarBtnEl.classList.toggle("is-all-done", allDone && !checkAllInFlight);
+    };
+
+    const runCheckAllOutcomes = async () => {
+      if (checkAllInFlight) return;
+      const initial = scanCheckableOutcomes();
+      if (!initial || initial.total <= 0) return;
+      checkAllInFlight = true;
+      syncCheckAllUI();
+      try {
+        const total = initial.total;
+        for (let idx = 0; idx < total; idx++) {
+          const cur = scanCheckableOutcomes();
+          const item = cur?.items?.[idx];
+          if (!item || item.checked) continue;
+          const target = item.kind === "table"
+            ? (item.cell.querySelector('input[type="checkbox"],input[type="radio"],button,[role="checkbox"],[role="radio"],[role="button"],.ant-checkbox-wrapper,.ant-checkbox,.anticon') ||
+              item.cell.firstElementChild ||
+              item.cell)
+            : (item.input.closest("label,.ant-checkbox-wrapper") || item.input);
+          if (!target) continue;
+          const opts = { bubbles: true, cancelable: true, view: window };
+          ["pointerdown", "mousedown", "pointerup", "mouseup"].forEach((type) => {
+            try {
+              const Ev = type.startsWith("pointer") && typeof PointerEvent === "function" ? PointerEvent : MouseEvent;
+              target.dispatchEvent(new Ev(type, opts));
+            } catch {}
+          });
+          if (typeof target.click === "function") {
+            target.click();
+          } else {
+            try { target.dispatchEvent(new MouseEvent("click", opts)); } catch {}
+          }
+          for (let poll = 0; poll < 40; poll++) {
+            await new Promise((resolve) => setTimeout(resolve, 60));
+            const spinning = Boolean(document.querySelector("#main-content .ant-spin-spinning, main .ant-spin-spinning"));
+            const latest = scanCheckableOutcomes();
+            if (!spinning && latest?.items?.[idx]?.checked === true) break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 80));
+          syncCheckAllUI();
+          updateProgressUI();
+        }
+      } finally {
+        checkAllInFlight = false;
+        syncCheckAllUI();
+        updateProgressUI();
+      }
+    };
+
+    checkAllPanelBtn.addEventListener("click", () => runCheckAllOutcomes());
+
     const findProgressMedia = () => {
-      const inOwnUI = (el) =>
-        Boolean(el?.closest?.("#unipus-panel,#unipus-ai-tool,#unipus-ai-status"));
+      const inOwnUI = inOwnProgressUI;
       const docs = [];
       const visited = new Set();
       const collect = (doc) => {
@@ -2561,8 +2816,7 @@
     };
     const measureQuizProgress = () => {
       const root = document.querySelector("#main-content,.main-content,main") || document.body;
-      const inOwnUI = (el) =>
-        Boolean(el.closest("#unipus-panel,#unipus-ai-tool,#unipus-ai-status"));
+      const inOwnUI = inOwnProgressUI;
       const vocab = [...root.querySelectorAll(".vocabulary-wrapper")].find(
         (el) => !inOwnUI(el) && isVisibleEl(el),
       );
@@ -2577,6 +2831,19 @@
           const pct = Math.min(100, Math.round((cur / tot) * 100));
           return { hasQuiz: true, done: cur, total: tot, pct, submitted: false, label: `单词 ${cur}/${tot}`, shortLabel: `单词 ${cur}/${tot}` };
         }
+      }
+      const outcome = scanCheckableOutcomes();
+      if (outcome && outcome.kind === "table" && outcome.total > 0) {
+        const pct = Math.min(100, Math.round((outcome.checked / outcome.total) * 100));
+        return {
+          hasQuiz: true,
+          done: outcome.checked,
+          total: outcome.total,
+          pct,
+          submitted: outcome.checked >= outcome.total,
+          label: `已选 ${outcome.checked}/${outcome.total} 项`,
+          shortLabel: `自评 ${outcome.checked}/${outcome.total}`,
+        };
       }
 
       const items = [];
@@ -2759,14 +3026,13 @@
       let summaryText = "准备就绪";
 
       if (totalSec > 0 && hasStatus) {
-        const otherHalfCount = halfSec - (activeIdx >= 0 && activeIsHalf ? 1 : 0);
         let activeContribution = 0;
         if (activeIdx >= 0 && !activeIsDone) {
           activeContribution = Math.min(0.99, Math.max(activeIsHalf ? 0.5 : 0, sectionInnerFrac));
         } else if (activeIdx < 0 && doneSec < totalSec && !quiz.submitted) {
           activeContribution = sectionInnerFrac;
         }
-        const effectiveDone = Math.min(totalSec, doneSec + otherHalfCount * 0.5 + activeContribution);
+        const effectiveDone = Math.min(totalSec, doneSec + activeContribution);
         const rawPct = Math.round((effectiveDone / totalSec) * 100);
         overallPct = doneSec >= totalSec ? 100 : Math.min(99, Math.max(0, rawPct));
         overallFormula = hasCollapsedUnits
@@ -2813,7 +3079,7 @@
           : (media.ended ? `${mediaWord}播完` : `${mediaWord} ${mediaPct}%`);
       } else if (totalSec > 0) {
         if (hasStatus) {
-          listenPct = Math.round((Math.min(totalSec, doneSec + halfSec * 0.5) / totalSec) * 100);
+          listenPct = Math.round((Math.min(totalSec, doneSec) / totalSec) * 100);
           listenLabel = `已学 ${doneSec}/${totalSec} 节`;
           listenShort = `听课 ${doneSec}/${totalSec}`;
         } else {
@@ -2838,6 +3104,7 @@
       quizValEl.textContent = quiz.label;
       quizFill.style.width = `${quiz.pct}%`;
       miniMeta.textContent = `🎧 ${listenShort} · ✍️ ${quiz.shortLabel}`;
+      syncCheckAllUI();
     };
 
     const updateTaskTitle = () => {
@@ -2897,7 +3164,9 @@
     document.addEventListener("ended", () => scheduleProgressUpdate(60), true);
     document.addEventListener("loadedmetadata", () => scheduleProgressUpdate(60), true);
     new MutationObserver((mutations) => {
-      const outside = mutations.some((m) => !panel.contains(m.target));
+      const outside = mutations.some(
+        (m) => !panel.contains(m.target) && !(checkAllBarEl && checkAllBarEl.contains(m.target)),
+      );
       if (outside) scheduleProgressUpdate(180);
     }).observe(document.body, {
       childList: true,

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         U校园 DeepSeek 自动答题
 // @namespace    codex.unipus.deepseek-answer
-// @version      1.2.21
+// @version      1.2.22
 // @description  用 DeepSeek 回答文字练习与讨论题，核验平台提交回执并避免重复提交。
 // @match        https://ucontent.unipus.cn/*
 // @match        https://ipub.unipus.cn/*
@@ -1499,6 +1499,11 @@ project:
     }
     const panelMount = document.getElementById('unipus-page-actions-items');
     const isVocabulary = [...getCourseRoot().querySelectorAll(vocabularySelector)].some(visible);
+    const isOutcomeTable = [...getCourseRoot().querySelectorAll('table')].some((table) => {
+      if (!visible(table)) return false;
+      const headings = [...table.querySelectorAll('th')].map(visibleText);
+      return headings.includes('Got it') && headings.includes('Review');
+    });
     const hasExercise = isVocabulary || Boolean(document.querySelector(`${groupSelector},${legacySelector},${bankedSelector},${discussionSelector},${scoopSelector},${projectSelector}`));
     const hasProject = Boolean(getCourseRoot().querySelector(projectSelector));
     const presentation = hasProject && presentationProject.test(readMaterial());
@@ -1506,11 +1511,11 @@ project:
     if (answerButton.textContent !== answerLabel) answerButton.textContent = answerLabel;
     const mount = panelMount ?? tool;
     if (hasExercise && actionButtons[0].parentElement !== mount) mount.append(...actionButtons);
-    answerButton.hidden = submitButton.hidden = isVocabulary || !hasExercise;
+    answerButton.hidden = submitButton.hidden = isVocabulary || isOutcomeTable || !hasExercise;
     vocabularyButton.hidden = !isVocabulary;
-    researchButton.hidden = isVocabulary || !hasProject ||
+    researchButton.hidden = isVocabulary || isOutcomeTable || !hasProject ||
       !schoolProject.test(readMaterial());
-    if (panelMount) panelMount.parentElement.hidden = !hasExercise;
+    if (panelMount) panelMount.parentElement.hidden = ![...panelMount.children].some((node) => !node.hidden);
     const standalone = hasExercise && !panelMount && !document.getElementById('unipus-ball');
     if (standalone && !tool.isConnected) document.body.append(tool);
     if (!standalone && tool.isConnected) tool.remove();
