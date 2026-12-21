@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         U校园AI自动刷时长工具
 // @namespace    https://github.com/uxudjs/UnipusAIAutoPlayer
-// @version      5.2.20.4
-// @description  新视野大学英语自动识别目录、自动翻页、分配课时,高效刷课工具
+// @version      5.2.21.1
+// @description  U校园学习小助手：识别课程目录与任务、按节奏自动播放与等待、实时进度看板并协同 AI 答题。
 // @author       uxudjs
 // @match        https://ucontent.unipus.cn/*
 // @match        https://ipub.unipus.cn/*
@@ -544,6 +544,109 @@
     return nodes;
   }
 
+  const CATALOG_ACTIVE_SEL = '[class*="pc-menu-activity"],.ant-tree-node-selected,.ant-menu-item-selected,[aria-current="true"],[aria-current="page"],[aria-selected="true"]';
+  const CATALOG_ROW_SEL = 'li.group.courseware,li[role="menuitem"],[role="treeitem"],.ant-tree-treenode,.ant-menu-item,.pc-slider-menu-micro,.pc-slider-menu-node';
+  const CATALOG_DONE_TOK_RE = /(?:^|[-_])(status-circle-all|pass|passed|finish|finished|complete|completed|done)(?:$|[-_])/i;
+  const CATALOG_HALF_TOK_RE = /(?:^|[-_])(status-circle-half|partial|in-progress)(?:$|[-_])/i;
+  const CATALOG_ACTIVE_TOK_RE = /(?:^|[-_])(active|current|selected|activity)(?:$|[-_])/i;
+
+  function inspectCatalogRowStatus(rowEl) {
+    if (!rowEl || rowEl.nodeType !== 1) {
+      return { hasCircle: false, hasStatus: false, isDone: false, isHalf: false, isActive: false };
+    }
+    const tokens = [];
+    const nodes = [rowEl, ...rowEl.querySelectorAll("[class]")];
+    for (const node of nodes) {
+      const cls = typeof node.className === "string" ? node.className : (node.getAttribute?.("class") || "");
+      for (const tok of cls.split(/\s+/)) {
+        if (tok) tokens.push(tok);
+      }
+    }
+    let badgeDone = false;
+    let badgeHalf = false;
+    let badgePending = false;
+    for (const badge of rowEl.querySelectorAll("span,em,i,[class*='status'],[class*='state'],[class*='badge'],[class*='tip']")) {
+      if (badge.children.length > 0) continue;
+      const t = safeText(badge.textContent);
+      if (!t || t.length > 8) continue;
+      if (/^(?:已完成|已学完|已通过|已达标)$/.test(t)) badgeDone = true;
+      else if (/^(?:学习中|进行中)$/.test(t)) badgeHalf = true;
+      else if (/^(?:未开始|未完成)$/.test(t)) badgePending = true;
+    }
+    const hasCircle = Boolean(
+      rowEl.matches?.('[class*="status-circle"]') || rowEl.querySelector('[class*="status-circle"]'),
+    );
+    const isDone = Boolean(
+      rowEl.matches?.('[class*="status-circle-all"]') ||
+      rowEl.querySelector('[class*="status-circle-all"]') ||
+      badgeDone ||
+      tokens.some((tok) => CATALOG_DONE_TOK_RE.test(tok) && !/incomplete|unfinished|unpass|half/i.test(tok)),
+    );
+    const isHalf = !isDone && Boolean(
+      rowEl.matches?.('[class*="status-circle-half"]') ||
+      rowEl.querySelector('[class*="status-circle-half"]') ||
+      badgeHalf ||
+      tokens.some((tok) => CATALOG_HALF_TOK_RE.test(tok)),
+    );
+    const hasStatus = hasCircle || isDone || isHalf || badgePending;
+    const activeNodes = [rowEl, ...rowEl.querySelectorAll(":scope > a, :scope > div, :scope > span, .pc-slider-menu-node")];
+    const isActive = Boolean(
+      rowEl.matches?.(CATALOG_ACTIVE_SEL) ||
+      rowEl.closest?.(CATALOG_ACTIVE_SEL) ||
+      rowEl.querySelector(CATALOG_ACTIVE_SEL) ||
+      activeNodes.some((node) => {
+        const cls = typeof node.className === "string" ? node.className : (node.getAttribute?.("class") || "");
+        return cls.split(/\s+/).some((tok) => tok && CATALOG_ACTIVE_TOK_RE.test(tok) && !/inactive/i.test(tok));
+      }),
+    );
+    return { hasCircle, hasStatus, isDone, isHalf, isActive };
+  }
+
+  function collectDocCatalogRows(doc) {
+    if (!doc || !doc.querySelectorAll) return { rows: [], hasCollapsedUnits: false };
+    const menuScope = doc.querySelector(
+      ".pc-slider-menu-container.show .pc-slider-content-menu, .pc-slier-menu-container.show .pc-slider-content-menu, " +
+      ".pc-slider-menu-container, .pc-slier-menu-container, #part-menu-view, .pc-slider-content-menu, " +
+      ".ant-tree, [role='tree'], .ant-menu, .menuRightTabContent, [class*='i-tree-menu_tree-menu__']",
+    );
+    const hasCollapsedUnits = Boolean(
+      menuScope &&
+      [...menuScope.querySelectorAll(".ant-collapse-item:not(.ant-collapse-item-active), .ant-menu-submenu:not(.ant-menu-submenu-open)")].some(
+        (panelEl) => !panelEl.querySelector(".pc-slider-menu-micro, .pc-slider-menu-node, li.group.courseware, li[role='menuitem'], [role='treeitem'], .ant-tree-treenode"),
+      ),
+    );
+    const sliderCandidates = [...doc.querySelectorAll(".pc-slider-menu-micro, .pc-slider-menu-node")];
+    const sliderRows = sliderCandidates.filter((el) => {
+      if (el.classList.contains("pc-slider-menu-micro")) {
+        return !el.querySelector(".pc-slider-menu-micro");
+      }
+      if (el.closest(".pc-slider-menu-micro") || el.closest(".pc-slider-menu-unit")) return false;
+      if (el.querySelector(".pc-slider-menu-micro, .pc-slider-menu-node")) return false;
+      const inSection = Boolean(el.closest(".pc-slider-menu-section"));
+      const hasOwnCircle = Boolean(el.querySelector('[class*="pc-slider-menu-status-circle"]'));
+      return !inSection || hasOwnCircle;
+    });
+    if (sliderRows.length > 0) {
+      let inspected = sliderRows.map((el) => inspectCatalogRowStatus(el));
+      if (inspected.some((item) => item.hasCircle)) {
+        inspected = inspected.filter((item) => item.hasCircle);
+      }
+      return { rows: inspected, hasCollapsedUnits };
+    }
+    const list = getMenuList(doc);
+    if (!list.length) return { rows: [], hasCollapsedUnits };
+    const seen = new Set();
+    const fallbackRows = [];
+    for (const item of list) {
+      if (!(item.element instanceof Element)) continue;
+      const row = item.element.closest(CATALOG_ROW_SEL) || item.element;
+      if (seen.has(row)) continue;
+      seen.add(row);
+      fallbackRows.push(inspectCatalogRowStatus(row));
+    }
+    return { rows: fallbackRows, hasCollapsedUnits };
+  }
+
   if (IS_IFRAME || IS_IPUB) {
 
     function serializeMenuList(nodes) {
@@ -561,12 +664,22 @@
             isId = true;
           }
         }
+        const rowEl = n.element instanceof Element
+          ? n.element.closest(CATALOG_ROW_SEL) || n.element
+          : null;
+        const st = rowEl
+          ? inspectCatalogRowStatus(rowEl)
+          : { hasStatus: false, isDone: false, isHalf: false, isActive: false };
         return {
           unit: n.unit,
           section: n.section,
           micro: n.micro,
           path,
           isId,
+          hasStatus: st.hasStatus,
+          isDone: st.isDone,
+          isHalf: st.isHalf,
+          isActive: st.isActive,
         };
       });
     }
@@ -625,10 +738,16 @@
     const parentOrigin = location.ancestorOrigins?.[0] ||
       new URL(document.referrer || "about:blank").origin;
 
-    function sendMenuToParent(nodes) {
+    let _lastIframeSig = "";
+    function sendMenuToParent(nodes, force = false) {
       if (!IS_IFRAME || !VIDEO_MESSAGE_ORIGINS.includes(parentOrigin)) return;
       if (!nodes.length) return;
       const serialized = serializeMenuList(nodes);
+      const sig = JSON.stringify(
+        serialized.map((s) => [s.unit, s.section, s.micro, s.hasStatus, s.isDone, s.isHalf, s.isActive]),
+      );
+      if (!force && sig === _lastIframeSig) return;
+      _lastIframeSig = sig;
       try {
         window.parent.postMessage(
           { type: "UAI_MENU_LIST", payload: serialized },
@@ -637,10 +756,10 @@
       } catch (e) {}
     }
 
-    function scanAndSend() {
+    function scanAndSend(force = false) {
       const list = getMenuList(document);
       if (!list.length) return false;
-      sendMenuToParent(list);
+      sendMenuToParent(list, force);
       return true;
     }
 
@@ -655,7 +774,7 @@
           window.parent.postMessage({ type: "UAI_CLICK_RESULT", ok }, e.origin);
         } catch (_) {}
       } else if (cmd === "SCAN") {
-        scanAndSend();
+        scanAndSend(true);
       } else if (cmd === "PING") {
         try {
           window.parent.postMessage({ type: "UAI_PONG" }, e.origin);
@@ -665,31 +784,26 @@
 
     setInterval(clickIKnow, 1000);
     function startIframeScan() {
-      if (scanAndSend()) return;
-      let fired = false;
+      scanAndSend(true);
+      let debounceTimer;
       const ob = new MutationObserver(() => {
-        if (fired) return;
-        if (scanAndSend()) {
-          fired = true;
-          ob.disconnect();
-        }
+        if (debounceTimer) return;
+        debounceTimer = setTimeout(() => {
+          debounceTimer = undefined;
+          scanAndSend(false);
+        }, 250);
       });
       ob.observe(document.body || document.documentElement, {
         childList: true,
         subtree: true,
+        attributes: true,
+        attributeFilter: ["class", "aria-current", "aria-selected"],
       });
-      setTimeout(() => ob.disconnect(), 30000);
       let retries = 0;
       const retry = setInterval(() => {
         retries++;
-        if (retries > 20 || fired) {
+        if (scanAndSend(false) || retries > 20) {
           clearInterval(retry);
-          return;
-        }
-        if (scanAndSend()) {
-          fired = true;
-          clearInterval(retry);
-          ob.disconnect();
         }
       }, 1500);
     }
@@ -881,6 +995,10 @@
         unit: n.unit,
         section: n.section,
         micro: n.micro,
+        hasStatus: Boolean(n.hasStatus),
+        isDone: Boolean(n.isDone),
+        isHalf: Boolean(n.isHalf),
+        isActive: Boolean(n.isActive),
         element: { _iframePath: n.path, _isId: n.isId },
       }));
       const ev = new CustomEvent("UAI_MENU_READY", { detail: _menuListCache });
@@ -2353,7 +2471,7 @@
     let menuList = [];
     let _menuDetectionDone = false;
     let currentRunIndex = 0;
-    let studyFinishedFlag = false;
+    let runFinishedFlag = false;
     let stopPageWait;
 
     const refreshLivePill = () => {
@@ -2361,8 +2479,8 @@
         livePill.textContent = "☕ 已暂停";
       } else if (isRunning) {
         livePill.textContent = "🚀 学习中";
-      } else if (studyFinishedFlag) {
-        livePill.textContent = "🎉 已完成";
+      } else if (runFinishedFlag) {
+        livePill.textContent = "🏁 本轮结束";
       } else {
         livePill.textContent = "✨ 待命中";
       }
@@ -2371,7 +2489,7 @@
       panel.dataset.running = String(active);
       if (!active) panel.dataset.paused = "false";
       if (active) {
-        studyFinishedFlag = false;
+        runFinishedFlag = false;
         panel.dataset.finished = "false";
       }
       refreshLivePill();
@@ -2400,6 +2518,8 @@
       return st.visibility === "visible" && st.opacity !== "0";
     };
     const findProgressMedia = () => {
+      const inOwnUI = (el) =>
+        Boolean(el?.closest?.("#unipus-panel,#unipus-ai-tool,#unipus-ai-status"));
       const docs = [];
       const visited = new Set();
       const collect = (doc) => {
@@ -2411,17 +2531,33 @@
         });
       };
       collect(document);
-      let candidate = null;
+      let visibleVideo = null;
+      let progressedAudio = null;
       for (const doc of docs) {
-        const list = [...doc.querySelectorAll("video,audio")];
-        for (const m of list) {
-          if (m.ended || (Number.isFinite(m.duration) && m.duration > 0)) {
-            if (!m.paused && !m.ended) return m;
-            if (!candidate) candidate = m;
+        const root = courseVideoRoot(doc);
+        if (!root) continue;
+        for (const m of root.querySelectorAll("video")) {
+          if (inOwnUI(m)) continue;
+          const isVis = visiblePlayer(m) || visiblePlayer(m.closest(".video-js,[class*='video-player']"));
+          if (!isVis) continue;
+          const validDur = m.ended || (Number.isFinite(m.duration) && m.duration > 0);
+          if (!validDur) continue;
+          if (!m.paused && !m.ended) return m;
+          if (!visibleVideo) visibleVideo = m;
+        }
+        for (const m of root.querySelectorAll("audio")) {
+          if (inOwnUI(m)) continue;
+          const dur = Number(m.duration);
+          const cur = Number(m.currentTime);
+          if (!m.paused && !m.ended && Number.isFinite(dur) && dur > 0) {
+            return m;
+          }
+          if (cur > 0 && Number.isFinite(dur) && dur >= 15) {
+            if (!progressedAudio) progressedAudio = m;
           }
         }
       }
-      return candidate;
+      return visibleVideo || progressedAudio;
     };
     const measureQuizProgress = () => {
       const root = document.querySelector("#main-content,.main-content,main") || document.body;
@@ -2432,14 +2568,14 @@
       );
       if (vocab) {
         if (vocab.querySelector(".visual-card")?.textContent?.includes("已学完")) {
-          return { hasQuiz: true, done: 1, total: 1, pct: 100, label: "单词已学完", shortLabel: "单词完成" };
+          return { hasQuiz: true, done: 1, total: 1, pct: 100, submitted: true, label: "单词已学完", shortLabel: "单词完成" };
         }
         const ratio = vocab.querySelector(".progressBar .ratio")?.textContent?.match(/(\d+)\s*\/\s*(\d+)/);
         if (ratio) {
           const cur = Number(ratio[1]);
           const tot = Math.max(1, Number(ratio[2]));
           const pct = Math.min(100, Math.round((cur / tot) * 100));
-          return { hasQuiz: true, done: cur, total: tot, pct, label: `单词 ${cur}/${tot}`, shortLabel: `单词 ${cur}/${tot}` };
+          return { hasQuiz: true, done: cur, total: tot, pct, submitted: false, label: `单词 ${cur}/${tot}`, shortLabel: `单词 ${cur}/${tot}` };
         }
       }
 
@@ -2461,13 +2597,25 @@
         }
       });
 
+      const discussionSel = ".abs-discussion,.discussion-view,.discussion-course-page-sdk,[data-ipublish-question-group-type=discussion_group]";
+      const discussionCommentsSel = ".ds-discussion-recordList,[class*=comment-list],[class*=commentList],[class*=comment-item],[class*=commentItem]";
+      root.querySelectorAll(discussionSel).forEach((disc) => {
+        if (inOwnUI(disc) || !isVisibleEl(disc)) return;
+        const editor = [...disc.querySelectorAll("textarea,[contenteditable=true]")].find(
+          (f) => !f.closest(discussionCommentsSel) && isVisibleEl(f),
+        );
+        if (!editor) return;
+        const val = editor.matches("[contenteditable=true]") ? editor.innerText : editor.value;
+        items.push({ answered: String(val || "").trim().length > 0 });
+      });
+
       const blockSel = "[data-question-id]:not([data-option-value]),.question-common-abs-choice,.question-common-abs-reply,.question-common-abs-other,.question-abs-question,fieldset";
       const candidates = [...root.querySelectorAll(blockSel)].filter((el) => !inOwnUI(el) && isVisibleEl(el));
       const leafBlocks = candidates.filter(
         (el) => !candidates.some((other) => other !== el && el.contains(other)),
       );
       leafBlocks.forEach((blk) => {
-        if (blk.querySelector(".scoop-select-wrapper,.fe-scoop")) return;
+        if (blk.closest(discussionSel) || blk.querySelector(".scoop-select-wrapper,.fe-scoop")) return;
         const hasCheckedNative = Boolean(blk.querySelector("input[type=radio]:checked,input[type=checkbox]:checked"));
         const hasAriaChecked = Boolean(blk.querySelector("[aria-checked=true],[aria-selected=true]"));
         const hasSelectedOpt = [...blk.querySelectorAll(".option,.answer_option,[data-option-value],[class*=strongItem]")].some(
@@ -2481,115 +2629,209 @@
         items.push({ answered: hasCheckedNative || hasAriaChecked || hasSelectedOpt || hasTextVal || hasUploaded });
       });
 
+      const submissionTimePattern = /提交时间\s*[:：]\s*(?:\d{4}[-/.])?\d{1,2}[-/.]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?/;
+      const hasSubmissionTime = [...document.querySelectorAll(".question-common-course-page,.course-page-buttons,.course-page-tip-time,[class*=submit-time]")]
+        .some((node) => isVisibleEl(node) && submissionTimePattern.test(node.textContent || ""));
+
       const total = items.length;
       if (total === 0) {
-        return { hasQuiz: false, done: 0, total: 0, pct: 0, label: "本页无习题", shortLabel: "无习题" };
+        if (hasSubmissionTime) {
+          return { hasQuiz: true, done: 1, total: 1, pct: 100, submitted: true, label: "本页已提交", shortLabel: "已提交" };
+        }
+        return { hasQuiz: false, done: 0, total: 0, pct: 0, submitted: false, label: "本页无习题", shortLabel: "无习题" };
       }
       let done = items.filter((i) => i.answered).length;
-      const submittedTip = document.querySelector(".course-page-tip-time")?.textContent?.trim();
-      const aiStatusText = document.getElementById("unipus-ai-status")?.textContent || "";
-      if ((submittedTip && submittedTip.length > 0) || aiStatusText.includes("已确认提交")) {
+      if (hasSubmissionTime) {
         done = total;
       }
       const pct = Math.min(100, Math.round((done / total) * 100));
-      return { hasQuiz: true, done, total, pct, label: `已答 ${done}/${total} 题`, shortLabel: `答题 ${done}/${total}` };
+      return { hasQuiz: true, done, total, pct, submitted: hasSubmissionTime, label: `已答 ${done}/${total} 题`, shortLabel: `答题 ${done}/${total}` };
     };
 
-    const updateProgressUI = () => {
-      const leafNodes = [...document.querySelectorAll(".pc-slider-menu-micro,.pc-slider-menu-node")].filter(
-        (el) => !el.querySelector(".pc-slider-menu-micro,.pc-slider-menu-node"),
-      );
-      const totalSec = leafNodes.length || menuList.length;
-      const hasCircles = leafNodes.some((el) => el.querySelector("[class*='pc-slider-menu-status-circle']"));
+    let lastCatalogSnapshot = null;
+    let sidebarAutoOpened = false;
+
+    const computeCatalogStats = (rows, hasCollapsedUnits = false) => {
+      const totalSec = rows.length;
+      if (totalSec === 0) return null;
+      const hasStatus = rows.some((r) => r.hasStatus);
       let doneSec = 0;
       let halfSec = 0;
       let activeIdx = -1;
-      const activeSelector = ".pc-menu-activity,[aria-current=true],[aria-current=page]";
-      if (leafNodes.length > 0) {
-        leafNodes.forEach((el, i) => {
-          if (el.querySelector(".pc-slider-menu-status-circle-all")) doneSec++;
-          else if (el.querySelector(".pc-slider-menu-status-circle-half")) halfSec++;
-          if (activeIdx < 0 && (el.matches(activeSelector) || el.closest(activeSelector) || el.querySelector(activeSelector))) {
-            activeIdx = i;
-          }
-        });
+      let activeIsDone = false;
+      let activeIsHalf = false;
+      rows.forEach((r, i) => {
+        if (r.isDone) doneSec++;
+        else if (r.isHalf) halfSec++;
+        if (activeIdx < 0 && r.isActive) {
+          activeIdx = i;
+          activeIsDone = Boolean(r.isDone);
+          activeIsHalf = Boolean(r.isHalf);
+        }
+      });
+      if (activeIdx < 0 && isRunning) {
+        activeIdx = Math.min(totalSec - 1, Math.max(0, currentRunIndex));
+        if (rows[activeIdx]) {
+          activeIsDone = Boolean(rows[activeIdx].isDone);
+          activeIsHalf = Boolean(rows[activeIdx].isHalf);
+        }
       }
-      if (activeIdx < 0 && isRunning) activeIdx = currentRunIndex;
+      return { totalSec, doneSec, halfSec, hasStatus, activeIdx, activeIsDone, activeIsHalf, hasCollapsedUnits };
+    };
 
-      let subFrac = 0;
+    const readCatalogProgress = () => {
+      let result = collectDocCatalogRows(document);
+      if (!result.rows.length) {
+        try {
+          const iw = getIframeWin();
+          if (iw?.document && iw.document !== document) {
+            result = collectDocCatalogRows(iw.document);
+          }
+        } catch {}
+      }
+      if (!result.rows.length && _menuListCache.length > 0) {
+        result = {
+          rows: _menuListCache.map((n) => ({
+            hasStatus: Boolean(n.hasStatus),
+            isDone: Boolean(n.isDone),
+            isHalf: Boolean(n.isHalf),
+            isActive: Boolean(n.isActive),
+          })),
+          hasCollapsedUnits: false,
+        };
+      }
+      const stats = computeCatalogStats(result.rows, result.hasCollapsedUnits);
+      if (stats) {
+        lastCatalogSnapshot = { ...stats, pathname: location.pathname };
+        return stats;
+      }
+      if (lastCatalogSnapshot && lastCatalogSnapshot.pathname === location.pathname) {
+        return lastCatalogSnapshot;
+      }
+      return {
+        totalSec: 0,
+        doneSec: 0,
+        halfSec: 0,
+        hasStatus: false,
+        activeIdx: -1,
+        activeIsDone: false,
+        activeIsHalf: false,
+        hasCollapsedUnits: false,
+      };
+    };
+
+    const updateProgressUI = () => {
+      const cat = readCatalogProgress();
+      const { totalSec, doneSec, halfSec, hasStatus, activeIdx, activeIsDone, activeIsHalf, hasCollapsedUnits } = cat;
+      const media = findProgressMedia();
+      const quiz = measureQuizProgress();
+
+      const mediaRatio = media
+        ? (media.ended ? 1 : Math.min(1, Math.max(0, media.currentTime / media.duration)))
+        : null;
+      const quizRatio = quiz.hasQuiz
+        ? (quiz.submitted ? 1 : Math.min(0.95, quiz.done / Math.max(1, quiz.total)))
+        : null;
+      const pageFrac = mediaRatio !== null && quizRatio !== null
+        ? 0.5 * mediaRatio + 0.5 * quizRatio
+        : quizRatio !== null
+          ? quizRatio
+          : mediaRatio !== null
+            ? mediaRatio
+            : 0;
+
+      let sectionInnerFrac = pageFrac;
       const tabs = getTabs();
+      const tasks = getTasks();
       if (tabs.length > 0) {
         const ti = Math.max(0, tabs.findIndex(isTabActive));
-        subFrac = ti / tabs.length;
-        const tasks = getTasks();
-        if (tasks.length > 0) {
-          const ki = Math.max(0, tasks.findIndex(isTaskActive));
-          subFrac += (ki / tasks.length) / tabs.length;
-        }
-      } else {
-        const tasks = getTasks();
-        if (tasks.length > 0) {
-          const ki = Math.max(0, tasks.findIndex(isTaskActive));
-          subFrac = ki / tasks.length;
-        }
+        const tabInner = tasks.length > 0
+          ? (Math.max(0, tasks.findIndex(isTaskActive)) + pageFrac) / tasks.length
+          : pageFrac;
+        sectionInnerFrac = (ti + tabInner) / tabs.length;
+      } else if (tasks.length > 0) {
+        sectionInnerFrac = (Math.max(0, tasks.findIndex(isTaskActive)) + pageFrac) / tasks.length;
       }
+      sectionInnerFrac = Math.min(0.99, Math.max(0, sectionInnerFrac));
 
-      const secRatio = totalSec > 0
-        ? (studyFinishedFlag
-          ? 1
-          : hasCircles
-            ? Math.min(1, (doneSec + halfSec * 0.5) / totalSec)
-            : Math.min(1, (Math.max(0, activeIdx) + subFrac) / totalSec))
-        : 0;
+      let overallPct = 0;
+      let overallFormula = "";
+      let summaryText = "准备就绪";
 
-      const media = findProgressMedia();
+      if (totalSec > 0 && hasStatus) {
+        const otherHalfCount = halfSec - (activeIdx >= 0 && activeIsHalf ? 1 : 0);
+        let activeContribution = 0;
+        if (activeIdx >= 0 && !activeIsDone) {
+          activeContribution = Math.min(0.99, Math.max(activeIsHalf ? 0.5 : 0, sectionInnerFrac));
+        } else if (activeIdx < 0 && doneSec < totalSec && !quiz.submitted) {
+          activeContribution = sectionInnerFrac;
+        }
+        const effectiveDone = Math.min(totalSec, doneSec + otherHalfCount * 0.5 + activeContribution);
+        const rawPct = Math.round((effectiveDone / totalSec) * 100);
+        overallPct = doneSec >= totalSec ? 100 : Math.min(99, Math.max(0, rawPct));
+        overallFormula = hasCollapsedUnits
+          ? "本单元目录完成度 + 当前小节实时进度"
+          : "课程目录完成度 + 当前小节实时进度";
+        summaryText = `${hasCollapsedUnits ? "本单元 " : "完成 "}${doneSec}/${totalSec} 节` +
+          (halfSec > 0 ? ` · 进行中 ${halfSec}` : "");
+      } else if (totalSec > 0) {
+        const curIdx = activeIdx >= 0 ? activeIdx : (isRunning ? currentRunIndex : 0);
+        const curStep = Math.min(totalSec, Math.max(1, curIdx + 1));
+        overallPct = Math.min(99, Math.max(0, Math.round(((curIdx + sectionInnerFrac) / totalSec) * 100)));
+        overallFormula = "当前小节位置 + 本节实时进度";
+        summaryText = `当前第 ${curStep}/${totalSec} 节`;
+      } else if (media && quiz.hasQuiz) {
+        const mPct = Math.round(mediaRatio * 100);
+        overallPct = Math.round(mPct * 0.5 + quiz.pct * 0.5);
+        overallFormula = "当前视频/音频 50% + 本页答题 50%";
+        summaryText = quiz.label;
+      } else if (quiz.hasQuiz) {
+        overallPct = quiz.pct;
+        overallFormula = "本页答题 100%";
+        summaryText = quiz.label;
+      } else if (media) {
+        overallPct = Math.round(mediaRatio * 100);
+        overallFormula = "当前视频/音频 100%";
+        summaryText = media.ended ? "当前音视频已播完" : "等待目录";
+      } else {
+        overallPct = 0;
+        overallFormula = "等待课程目录";
+        summaryText = "等待目录";
+      }
+      overallPct = Math.max(0, Math.min(100, overallPct));
+
+      const mediaPct = media ? Math.round(mediaRatio * 100) : 0;
+      const mediaWord = media?.tagName === "AUDIO" ? "音频" : "视频";
       let listenPct = 0;
       let listenLabel = "等待目录";
       let listenShort = "待加载";
       if (media) {
-        listenPct = media.ended
-          ? 100
-          : Math.min(100, Math.max(0, Math.round((media.currentTime / media.duration) * 100)));
-        listenLabel = media.ended ? "音视频已播完" : `音视频 ${listenPct}%`;
-        listenShort = media.ended ? "播完" : `听课 ${listenPct}%`;
+        listenPct = mediaPct;
+        listenLabel = media.ended ? `${mediaWord}已播完` : `${mediaWord} ${mediaPct}%`;
+        listenShort = totalSec > 0 && hasStatus
+          ? `${doneSec}/${totalSec}节 · ${mediaWord}${mediaPct}%`
+          : (media.ended ? `${mediaWord}播完` : `${mediaWord} ${mediaPct}%`);
       } else if (totalSec > 0) {
-        listenPct = Math.round(secRatio * 100);
-        if (studyFinishedFlag) {
-          listenLabel = `已学 ${totalSec}/${totalSec} 节`;
-          listenShort = `听课 ${totalSec}/${totalSec}`;
-        } else if (hasCircles) {
+        if (hasStatus) {
+          listenPct = Math.round((Math.min(totalSec, doneSec + halfSec * 0.5) / totalSec) * 100);
           listenLabel = `已学 ${doneSec}/${totalSec} 节`;
           listenShort = `听课 ${doneSec}/${totalSec}`;
         } else {
-          const curStep = Math.min(totalSec, Math.max(1, (activeIdx >= 0 ? activeIdx : 0) + 1));
+          const curIdx = activeIdx >= 0 ? activeIdx : (isRunning ? currentRunIndex : 0);
+          const curStep = Math.min(totalSec, Math.max(1, curIdx + 1));
+          listenPct = overallPct;
           listenLabel = `第 ${curStep}/${totalSec} 节`;
           listenShort = `课程 ${curStep}/${totalSec}`;
         }
       }
 
-      const quiz = measureQuizProgress();
-      let overallPct = 0;
-      if (studyFinishedFlag) {
-        overallPct = 100;
-      } else if (media && quiz.hasQuiz) {
-        overallPct = Math.round(listenPct * 0.5 + quiz.pct * 0.5);
-      } else if (quiz.hasQuiz && totalSec > 1) {
-        overallPct = Math.min(100, Math.round(secRatio * 100 * 0.65 + quiz.pct * 0.35));
-      } else if (quiz.hasQuiz) {
-        overallPct = quiz.pct;
-      } else {
-        overallPct = listenPct;
-      }
-
       progressFill.style.width = `${overallPct}%`;
       progressTrack.setAttribute("aria-valuenow", String(overallPct));
+      progressTrack.setAttribute("aria-label", `学习综合进度：${overallFormula}`);
+      progressTrack.title = `综合进度公式：${overallFormula}`;
       progressPercent.textContent = `${overallPct}%`;
       miniPercent.textContent = `${overallPct}%`;
-      progressSummary.textContent = studyFinishedFlag
-        ? "全部学习任务已完成"
-        : totalSec > 0
-          ? (hasCircles ? `完成 ${doneSec}/${totalSec} 节` : `共 ${totalSec} 节`)
-          : (quiz.hasQuiz ? quiz.label : "准备就绪");
+      progressSummary.textContent = summaryText;
 
       listenValEl.textContent = listenLabel;
       listenFill.style.width = `${listenPct}%`;
@@ -2606,6 +2848,7 @@
     };
 
     function syncMenuCatalog(list) {
+      const prevLen = menuList.length;
       if (!Array.isArray(list) || list.length === 0) {
         menuList = [];
         if (startBtn) startBtn.disabled = true;
@@ -2614,16 +2857,19 @@
       }
       menuList = list;
       if (startBtn) startBtn.disabled = false;
-      addLog("已识别 " + list.length + " 个课程小节");
+      if (!isRunning && prevLen !== list.length) {
+        addLog("已识别 " + list.length + " 个课程小节");
+      }
       updateProgressUI();
     }
 
     const findActiveMenuIndex = () => {
       const activeMenu = ".pc-menu-activity,[aria-current=true],[aria-current=page]";
       return menuList.findIndex(
-        ({ element }) =>
-          element instanceof Element &&
-          (element.closest(activeMenu) || element.querySelector(activeMenu)),
+        (item) =>
+          item.isActive === true ||
+          (item.element instanceof Element &&
+            (item.element.closest(activeMenu) || item.element.querySelector(activeMenu))),
       );
     };
 
@@ -2664,6 +2910,17 @@
       updateProgressUI();
     }, 1000);
 
+    const tryOpenClosedSidebarOnce = () => {
+      if (sidebarAutoOpened || document.querySelector(".pc-slider-menu-container.show")) return false;
+      const toggles = [...document.querySelectorAll('img[alt="list"],[class*="pc-header-list"],[aria-label*="目录"]')];
+      const toggle = toggles.find((el) => !panel.contains(el) && isVisibleEl(el));
+      if (!toggle) return false;
+      sidebarAutoOpened = true;
+      const clickable = toggle.closest('button,[role="button"],a,[class*="pc-header-list"]') || toggle;
+      try { clickable.click(); } catch {}
+      return true;
+    };
+
     function initMenuDetection() {
       if (_menuDetectionDone) return;
       clickIKnow();
@@ -2675,6 +2932,11 @@
         return;
       }
       addLog("正在等待目录加载…");
+      setTimeout(() => {
+        if (!_menuDetectionDone && getMenuList_main().length === 0) {
+          tryOpenClosedSidebarOnce();
+        }
+      }, 800);
       getMenuListWithRetry(
         15,
         1200,
@@ -2952,9 +3214,9 @@
         }
 
         if (isRunning) {
-          studyFinishedFlag = true;
+          runFinishedFlag = true;
           panel.dataset.finished = "true";
-          addLog("🎉 刷课完成！");
+          addLog("🏁 本轮自动学习执行完毕，完成情况以平台进度为准。");
         } else {
           addLog("已停止刷课。");
         }

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         U校园 DeepSeek 自动答题
 // @namespace    codex.unipus.deepseek-answer
-// @version      1.2.18
-// @description  用 DeepSeek 回答文字练习与讨论题，支持逐页自动提交。
+// @version      1.2.21
+// @description  用 DeepSeek 回答文字练习与讨论题，核验平台提交回执并避免重复提交。
 // @match        https://ucontent.unipus.cn/*
 // @match        https://ipub.unipus.cn/*
 // @grant        GM_getValue
@@ -60,7 +60,12 @@ project:
   const receiptSelector = '[role=status],[role=alert],[role=dialog],.ant-modal,.ant-message,.ant-notification,.ant-alert,.course-page-tip-time,[class*=submit-time]';
   const courseRateNotice = /(?:答题|提交|作答|操作|请求)\s*(?:过于|太|过)?\s*频繁|(?:答题|提交|作答|操作)频率过高/;
   const minimumSubmitInterval = 15000;
-  const pendingSubmissions = new Set();
+  const SUBMIT_CONFIRM_TIMEOUT_MS = 60000;
+  // Keep the timestamp pattern in sync with the footer receipt rendered by the course player.
+  const submissionTimestampSource = '提交时间\\s*[:：]\\s*(?:\\d{4}[-/.])?\\d{1,2}[-/.]\\d{1,2}\\s+\\d{1,2}:\\d{2}(?::\\d{2})?';
+  const submissionTimestampRe = new RegExp(submissionTimestampSource);
+  // url -> receipt snapshot captured immediately before the single allowed click.
+  const pendingSubmissions = new Map();
   const pageNextSelector = '.next-question-btn,.btn-next,button.next,.pagination-next,.question-next,.submit-bar-pc--btn-next,.next-btn,.question-common-course-page .btn';
   const materialSelector = '.layout-material-container,.text-material-wrapper,[class*=material-content],.layout-direction-container,.question-material-banked-cloze-reply';
   const materialExclusions = `.layout-reply-container,.question-common-abs-reply,.question-common-abs-choice,${discussionSelector},${discussionComments}`;
@@ -537,11 +542,45 @@ project:
   }
 
   function receiptText() {
-    const root = getCourseRoot();
     const receipts = [...document.querySelectorAll(receiptSelector)]
       .filter((node) => !tool.contains(node) && !feedback.contains(node)).map(visibleText);
-    const timestamps = visibleText(root).match(/提交时间[\s：:]*(?:\d{4}[-/])?\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?/g) ?? [];
+    // The accepted-submission timestamp is rendered in the player footer, which can sit outside
+    // the exercise root (`<main>` / `#main-content`). Read it from the full page instead.
+    const timestamps = visibleText(document.body).match(new RegExp(submissionTimestampSource, 'g')) ?? [];
     return [...new Set([...receipts, ...timestamps].filter(Boolean))];
+  }
+
+  function hasRecordedSubmission() {
+    return hasSubmittedSummary(getCourseRoot()) ||
+      [...document.querySelectorAll('.question-common-course-page,.course-page-buttons')].some((footer) =>
+        visible(footer) && submissionTimestampRe.test(visibleText(footer)));
+  }
+
+  function newSubmissionReceipts(snapshot) {
+    const previous = new Set(Array.isArray(snapshot?.receipts) ? snapshot.receipts : []);
+    return receiptText().filter((line) => !previous.has(line));
+  }
+
+  function hasNewSubmissionReceipt(snapshot, discussionText = '') {
+    if (snapshot?.discussionText && publishedText(snapshot.discussionText)) return true;
+    const updated = newSubmissionReceipts(snapshot).join('\n');
+    return snapshot?.discussionText || discussionText ? /发布成功|发表成功/.test(updated) :
+      /提交成功|提交时间|核对完成|作答完成/.test(updated);
+  }
+
+  function hasExistingDraft(root = getCourseRoot()) {
+    const textFields = [...root.querySelectorAll('textarea,input[type=text],input:not([type]),[contenteditable=true][role=textbox]')];
+    if (textFields.some((field) => visible(field) && active(field) && readField(field))) return true;
+    const nativeChoices = [...root.querySelectorAll(nativeChoice)].filter((choice) => choice.checked && visible(choice));
+    if (nativeChoices.length) return true;
+    const selectedPattern = /(?:^|[-_])(?:select|selected|checked|active)(?:$|[-_])/i;
+    const customChoices = [...root.querySelectorAll('[role=radio],[role=checkbox],.option,.answer_option,[class*=checkbox-item],[class*=strongItem]')]
+      .filter((choice) => visible(choice) && (choice.getAttribute('aria-checked') === 'true' ||
+        choice.getAttribute('aria-selected') === 'true' ||
+        [...choice.classList].some((name) => selectedPattern.test(name))));
+    if (customChoices.length) return true;
+    return [...root.querySelectorAll(scoopTriggerSelector)].some((trigger) =>
+      visible(trigger) && !trigger.classList.contains('empty'));
   }
 
   function hasSubmittedSummary(root) {
@@ -587,7 +626,14 @@ project:
   }
 
   async function submitPage(url, discussion, written, automatic, verifyTask = () => {}) {
-    if (pendingSubmissions.has(url)) throw new Error('本页已有一次提交尚未确认，请先核对平台记录。');
+    if (pendingSubmissions.has(url)) {
+      const pending = pendingSubmissions.get(url);
+      if (hasNewSubmissionReceipt(pending, discussion ? written : '')) {
+        pendingSubmissions.delete(url);
+        return;
+      }
+      throw new Error('本页已有一次提交尚未确认，请先核对平台记录。');
+    }
     await waitForSubmissionTurn(url, automatic);
     const text = discussion ? tidy(written) : '';
     const initialReceipt = receiptText();
@@ -615,12 +661,20 @@ project:
     await waitUntilActive(url, automatic);
     verifyTask();
     if (!button.isConnected || !visible(button) || !active(button)) throw new Error('提交入口已改变，请检查当前页。');
-    pendingSubmissions.add(url);
-    button.click();
-    const receiptDeadline = Date.now() + 18000;
+    const receiptSnapshot = { receipts: initialReceipt.slice(), discussionText: discussion ? text : '' };
+    pendingSubmissions.set(url, receiptSnapshot);
+    try {
+      button.click();
+    } catch (error) {
+      pendingSubmissions.delete(url);
+      throw new Error(`点击提交失败：${error.message}`);
+    }
+    const receiptStartedAt = Date.now();
+    const receiptDeadline = receiptStartedAt + SUBMIT_CONFIRM_TIMEOUT_MS;
+    let nextWaitNoticeAt = receiptStartedAt + 3000;
     let confirmed = false;
     while (Date.now() < receiptDeadline && url === location.href && (!automatic || running)) {
-      const changes = receiptText().filter((line) => !initialReceipt.includes(line));
+      const changes = newSubmissionReceipts(receiptSnapshot);
       if (changes.some((line) => courseRateNotice.test(line))) {
         pendingSubmissions.delete(url);
         await checkCourseRate(changes);
@@ -650,9 +704,22 @@ project:
           buttons.values().next().value.click();
         }
       }
+      if (Date.now() >= nextWaitNoticeAt) {
+        const waited = Math.max(1, Math.ceil((Date.now() - receiptStartedAt) / 1000));
+        report(`已提交，等待平台确认 · ${waited}/${Math.ceil(SUBMIT_CONFIRM_TIMEOUT_MS / 1000)} 秒`, url);
+        if (automatic) signalStudyProgress();
+        nextWaitNoticeAt = Date.now() + 3000;
+      }
       await delay(250);
     }
-    throw new Error('已点击提交，未看到平台确认。请检查当前页，脚本没有再次提交。');
+    if (hasNewSubmissionReceipt(receiptSnapshot, discussion ? text : '')) {
+      pendingSubmissions.delete(url);
+      return;
+    }
+    if (url !== location.href || (automatic && !running)) {
+      throw new Error('提交结果尚未确认，自动流程已切换或停止；请先核对平台记录。');
+    }
+    throw new Error(`已点击提交，等待 ${Math.ceil(SUBMIT_CONFIRM_TIMEOUT_MS / 1000)} 秒仍未看到平台确认。请检查当前页；脚本已锁定本页，不会自动重复提交。`);
   }
 
   function requestAnswers(apiKey, questions, model, material) {
@@ -661,6 +728,7 @@ project:
       'Return JSON only: {"answers":[{"id":1,"values":[2]}]}. IDs match the questions.',
       'Use 1-based numbers for single or multiple choice. For fields, return one value per field, in order.',
       'If a field lists options, return the 1-based option number. Otherwise return the exact text to enter.',
+      'For reading comprehension, answer every part of the question using the passage. For a why question, state the reason and the relevant consequence if the passage gives both. For an analogy, explain what it illustrates in the passage and why it matters.',
       'For discussions, give a concise, original English response to the displayed prompt without inventing personal experiences.',
       'Omit an answer if essential audio, visuals, or a passage is missing. Do not invent unavailable context.',
     ].join(' ');
@@ -1151,9 +1219,24 @@ project:
 
   async function answerPage(submit, automatic = false) {
     if (busy) return { state: 'blocked', message: '已有答题请求在运行。' };
-    if (hasSubmittedSummary(getCourseRoot())) {
-      const message = report('平台已记录本题提交。');
-      return { state: 'skip', message, advanceNow: automatic };
+    const url = location.href;
+    const pending = pendingSubmissions.get(url);
+    if (pending) {
+      if (hasNewSubmissionReceipt(pending)) {
+        pendingSubmissions.delete(url);
+        const message = report('平台已补记本题提交，已清除待确认状态。');
+        return { state: 'skip', message, advanceNow: automatic };
+      }
+      const message = report('本页已有一次提交尚未确认，请先核对平台记录；脚本不会重复点击提交。');
+      return { state: 'blocked', message };
+    }
+    if (hasRecordedSubmission()) {
+      const root = getCourseRoot();
+      const retake = findExerciseSubmit(root, /^(提交|提交答案)$/);
+      if (submit || automatic || !retake || !active(retake) || hasSubmittedSummary(root)) {
+        const message = report('平台已记录本题提交。');
+        return { state: 'skip', message, advanceNow: automatic };
+      }
     }
     const popup = currentVideoPopup();
     if (popup) return answerVideoPopup(popup, automatic);
@@ -1166,7 +1249,6 @@ project:
     if (submit) {
       try {
         await checkCourseRate(receiptText());
-        if (pendingSubmissions.has(location.href)) throw new Error('本页已有一次提交尚未确认，请先核对平台记录。');
       } catch (error) {
         return { state: 'blocked', message: report(error.message) };
       }
@@ -1198,12 +1280,15 @@ project:
         report('当前课件在独立框架内，请在课件内检查并操作 AI 答题。');
         return { state: 'blocked', message: status.textContent };
       }
-      report(unsolved ? '发现待处理的练习，但未能识别可填写题目。' : '当前页没有可填写的新题。');
+      if (!discussion && hasExistingDraft(root)) {
+        report('本页已有作答内容，请核对后手动提交；脚本不会覆盖已有答案，也不会自动重复提交。');
+        return { state: 'blocked', message: status.textContent };
+      }
+      report(unsolved ? '发现待处理练习，但未识别到可填写的空白题目，请检查题型或页面。' : '当前页没有可填写的新题。');
       return { state: unsolved ? 'blocked' : 'skip', message: status.textContent };
     }
     const model = GM_getValue('deepseek.model', 'deepseek-flash') === 'deepseek-v4-pro' ? 'deepseek-v4-pro' : 'deepseek-flash';
     const context = discussion ? '' : readMaterial();
-    const url = location.href;
     let filled = 0;
     busy = answerButton.disabled = submitButton.disabled = true;
     try {
